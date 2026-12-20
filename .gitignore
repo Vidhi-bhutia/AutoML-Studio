@@ -7,3 +7,4 @@ automl.db
 storage/*
 mlruns/
 .env
+backend/storage/*

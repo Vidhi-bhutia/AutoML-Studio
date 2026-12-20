@@ -3,7 +3,7 @@
 
 **From raw data to intelligent predictions.**
 
-AutoML Studio is a self-hostable, end-to-end automated machine learning platform. It uploads real structured datasets, profiles them, detects data quality issues and problem types, trains scikit-learn pipelines, compares validation metrics, saves reloadable Joblib artefacts, predicts in real data, and exposes local authenticated deployments.
+AutoML Studio is a local automated machine learning platform. It uploads structured datasets, profiles data quality and problem types, trains scikit-learn pipelines, compares metrics, and saves reloadable Joblib models.
 
 ## Features
 
@@ -13,10 +13,8 @@ AutoML Studio is a self-hostable, end-to-end automated machine learning platform
 - Dataset preview, profiling and transparent quality scoring
 - Numeric, categorical and mixed preprocessing pipelines
 - Classification and regression model comparison
+- Logistic, KNN, decision tree, naive Bayes, SVM, random forest, extra-trees and gradient-boosting training
 - Holdout test evaluation and reloadable `.joblib` exports
-- Individual and batch predictions
-- API-key secured local deployments
-- Kolmogorov-Smirnov and category-distribution drift reports
 - Responsive light/dark React interface
 - K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering and Gaussian Mixture clustering
 - Isolation Forest, Local Outlier Factor and One-Class SVM anomaly scoring
@@ -24,8 +22,14 @@ AutoML Studio is a self-hostable, end-to-end automated machine learning platform
 - Optuna hyperparameter trials
 - Native tree and linear model feature explanations
 - PDF experiment reports
-- Local deployment health, schema and latency metrics
-- Celery/Redis worker scaffold
+
+## Supported Data Modes
+
+- **Labeled classification:** supervised target columns with two or more categories.
+- **Labeled regression:** supervised numeric target columns.
+- **Unlabeled clustering:** numeric feature datasets without a target, using K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering or Gaussian Mixture Models.
+- **Anomaly detection:** numeric datasets without verified labels, using Isolation Forest, Local Outlier Factor or One-Class SVM.
+- **Time-series:** a numeric value column with sequential observations and internally generated lag features.
 
 ## Architecture
 
@@ -61,16 +65,6 @@ npm run dev
 Open `http://localhost:5173`.
 
 Create an account in the UI, create a project, then upload a dataset.
-
-## Docker
-
-```powershell
-docker compose up --build
-```
-
-Frontend: `http://localhost:5173`
-
-API: `http://localhost:8000`
 
 ## Database
 
@@ -112,27 +106,13 @@ cd backend
 py -3 -m pytest
 ```
 
-## Deployment API
-
-Create a deployment from a completed model, then call:
-
-```text
-POST /api/v1/deployments/{deployment_id}/predict
-x-api-key: <deployment-api-key>
-Content-Type: application/json
-
-[{"feature_name": "value"}]
-```
-
-In the current Docker/setup, the frontend proxies `/api` to FastAPI.
-
 ## Known limitations
 
-- Supervised training currently runs synchronously in FastAPI; the Celery/Redis worker scaffold is available for Docker workers.
+- Training runs synchronously in the local FastAPI process.
 - MLflow is not yet integrated as a tracking server.
 - ONNX export is not yet implemented.
 - The implemented supervised library includes Logistic Regression, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Random Forest, Extra Trees and Gradient Boosting for regression.
-- The frontend exposes core account, project, upload, supervised, registry and monitoring workflows; advanced visual pipeline editing remains a future contribution area.
+- The frontend exposes account, project, upload, supervised training and model registry workflows; advanced visual pipeline editing remains a future contribution area.
 - SQLite is suitable for laptop self-hosting. Use PostgreSQL and persistent storage for production.
 
 ## Author

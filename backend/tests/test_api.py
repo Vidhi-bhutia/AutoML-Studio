@@ -24,3 +24,8 @@ def test_registration_project_and_dataset_workflow():
     headers = {"Authorization": f"Bearer {token}"}
     project = client.post("/projects", headers=headers, json={"name": "Iris test", "description": ""})
     assert project.status_code == 200
+    project_id = project.json()["id"]
+    deleted = client.delete(f"/projects/{project_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert client.get(f"/projects/{project_id}", headers=headers).status_code == 404

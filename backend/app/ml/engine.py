@@ -19,7 +19,11 @@ from sklearn.ensemble import (
     RandomForestRegressor,
 )
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.linear_model import ElasticNet, Lasso, LogisticRegression, Ridge
+from sklearn.naive_bayes import GaussianNB
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+from sklearn.svm import SVC, SVR
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -203,6 +207,10 @@ def train_experiment(df: pd.DataFrame, target: str, problem_type: str, max_model
     if problem_type in {"binary_classification", "multiclass_classification", "classification"}:
         candidates = [
             ("Logistic Regression", LogisticRegression(max_iter=1000)),
+            ("K-Nearest Neighbours", KNeighborsClassifier()),
+            ("Decision Tree", DecisionTreeClassifier(random_state=42)),
+            ("Gaussian Naive Bayes", GaussianNB()),
+            ("Support Vector Machine", SVC(probability=True, random_state=42)),
             ("Random Forest", RandomForestClassifier(n_estimators=100, random_state=42)),
             ("Extra Trees", ExtraTreesClassifier(n_estimators=100, random_state=42)),
             ("Gradient Boosting", GradientBoostingClassifier(random_state=42)),
@@ -210,6 +218,11 @@ def train_experiment(df: pd.DataFrame, target: str, problem_type: str, max_model
     else:
         candidates = [
             ("Ridge Regression", Ridge()),
+            ("Lasso Regression", Lasso(random_state=42)),
+            ("Elastic Net", ElasticNet(random_state=42)),
+            ("K-Nearest Neighbours", KNeighborsRegressor()),
+            ("Decision Tree", DecisionTreeRegressor(random_state=42)),
+            ("Support Vector Regressor", SVR()),
             ("Random Forest", RandomForestRegressor(n_estimators=100, random_state=42)),
             ("Extra Trees", ExtraTreesRegressor(n_estimators=100, random_state=42)),
             ("Gradient Boosting", GradientBoostingRegressor(random_state=42)),

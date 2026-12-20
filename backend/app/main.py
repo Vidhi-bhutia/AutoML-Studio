@@ -169,10 +169,38 @@ def update_project(project_id: str, payload: ProjectUpdate, db: Session = Depend
 @app.delete("/projects/{project_id}")
 def delete_project(project_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     p = owned_project(db, project_id, user)
-    db.query(Experiment).filter(Experiment.project_id == p.id).delete(synchronize_session=False)
-    db.query(Dataset).filter(Dataset.project_id == p.id).delete(synchronize_session=False)
-    db.delete(p)
-    db.commit()
+    datasets = db.query(Dataset).filter(Dataset.project_id == p.id).all()
+    experiments = db.query(Experiment).filter(Experiment.project_id == p.id).all()
+    experiment_ids = [experiment.id for experiment in experiments]
+    artifacts = (
+        db.query(ModelArtifact)
+        .filter(ModelArtifact.experiment_id.in_(experiment_ids))
+        .all()
+        if experiment_ids else []
+    )
+    artifact_ids = [artifact.id for artifact in artifacts]
+    dataset_paths = [Path(dataset.file_path) for dataset in datasets]
+    model_paths = [Path(artifact.file_path) for artifact in artifacts]
+
+    try:
+        if artifact_ids:
+            db.query(Prediction).filter(Prediction.model_id.in_(artifact_ids)).delete(synchronize_session=False)
+            db.query(Deployment).filter(Deployment.model_id.in_(artifact_ids)).delete(synchronize_session=False)
+            db.query(ModelArtifact).filter(ModelArtifact.id.in_(artifact_ids)).delete(synchronize_session=False)
+        if experiment_ids:
+            db.query(Experiment).filter(Experiment.id.in_(experiment_ids)).delete(synchronize_session=False)
+        db.query(Dataset).filter(Dataset.project_id == p.id).delete(synchronize_session=False)
+        db.delete(p)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    storage_root = settings.storage_path.resolve()
+    for path in dataset_paths + model_paths:
+        resolved = path.resolve()
+        if resolved.is_relative_to(storage_root) and resolved.is_file():
+            resolved.unlink()
     return {"deleted": True}
 
 
@@ -377,14 +405,36 @@ def optimise_experiment(
 
 
 @app.get("/models")
-def list_models(db: Session = Depends(get_db), user: User = Depends(current_user)):
+def list_models(
+    project_id: Optional[str] = None,
+    dataset_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
     projects = db.query(Project).filter(Project.owner_id == user.id).all()
     ids = [p.id for p in projects]
+    if project_id:
+        project = owned_project(db, project_id, user)
+        ids = [project.id]
+    if dataset_id:
+        dataset = get_owned_dataset(db, dataset_id, user)
+        if dataset.project_id not in ids:
+            raise HTTPException(404, "Dataset not found")
+        ids = [dataset.project_id]
     if not ids:
         return []
     artifacts = db.query(ModelArtifact).join(Experiment).filter(Experiment.project_id.in_(ids)).all()
-    return [
-        {
+    if dataset_id:
+        artifacts = [
+            artifact for artifact in artifacts
+            if db.query(Experiment).filter(Experiment.id == artifact.experiment_id).first().dataset_id == dataset_id
+        ]
+    response = []
+    for artifact in artifacts:
+        experiment = db.query(Experiment).filter(Experiment.id == artifact.experiment_id).first()
+        project = db.query(Project).filter(Project.id == experiment.project_id).first()
+        dataset = db.query(Dataset).filter(Dataset.id == experiment.dataset_id).first()
+        response.append({
             "id": artifact.id,
             "name": artifact.name,
             "algorithm": artifact.algorithm,
@@ -394,9 +444,11 @@ def list_models(db: Session = Depends(get_db), user: User = Depends(current_user
             "stage": artifact.stage,
             "created_at": artifact.created_at.isoformat(),
             "experiment_id": artifact.experiment_id,
-        }
-        for artifact in artifacts
-    ]
+            "project": {"id": project.id, "name": project.name} if project else None,
+            "experiment": {"id": experiment.id, "target": experiment.target, "problem_type": experiment.problem_type},
+            "dataset": {"id": dataset.id, "name": dataset.name} if dataset else None,
+        })
+    return response
 
 
 @app.get("/deployments")

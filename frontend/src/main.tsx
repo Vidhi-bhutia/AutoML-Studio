@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import {
   Activity, BarChart3, BrainCircuit, Database, LayoutDashboard, Moon, Plus,
-  Rocket, Settings, Sun, Upload, WandSparkles
+  Settings, Sun, Trash2, Upload, WandSparkles
 } from "lucide-react";
 import "./styles.css";
 
@@ -25,6 +25,23 @@ async function api(path: string, options: RequestInit = {}) {
   return body;
 }
 
+async function downloadModel(modelId: string, modelName: string) {
+  const token = localStorage.getItem("automl_token");
+  const response = await fetch(`${API}/models/${modelId}/export`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) throw new Error("Unable to download the trained model");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${modelName.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.joblib`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 function IconButton({ children, label, onClick }: { children: React.ReactNode; label: string; onClick?: () => void }) {
   return <button className="icon-button" title={label} aria-label={label} onClick={onClick}>{children}</button>;
 }
@@ -44,8 +61,6 @@ function Layout({ children }: { children: React.ReactNode }) {
           <NavLink to="/datasets"><Upload size={18}/>Datasets</NavLink>
           <NavLink to="/experiments"><Activity size={18}/>Experiments</NavLink>
           <NavLink to="/models"><BarChart3 size={18}/>Models</NavLink>
-          <NavLink to="/deployments"><Rocket size={18}/>Deployments</NavLink>
-          <NavLink to="/monitoring"><Activity size={18}/>Monitoring</NavLink>
         </nav>
         <div className="sidebar-foot">
           <NavLink to="/settings"><Settings size={18}/>Settings</NavLink>
@@ -114,6 +129,7 @@ function Projects() {
   const [projects, setProjects] = React.useState<any[]>([]);
   const [name, setName] = React.useState("");
   const [error, setError] = React.useState("");
+  const [deletingId, setDeletingId] = React.useState("");
   const load = () => api("/projects").then(setProjects).catch(e => setError(e.message));
   React.useEffect(() => { void load(); }, []);
   async function create(e: React.FormEvent) {
@@ -123,12 +139,28 @@ function Projects() {
     setName("");
     load();
   }
+  async function removeProject(project: any) {
+    const confirmed = window.confirm(
+      `Delete "${project.name}" and all its datasets, experiments, trained models, predictions and deployments? This cannot be undone.`
+    );
+    if (!confirmed) return;
+    setDeletingId(project.id);
+    setError("");
+    try {
+      await api(`/projects/${project.id}`, { method: "DELETE" });
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setDeletingId("");
+    }
+  }
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Workspace</span><h1>Projects</h1><p>Organise datasets, experiments and deployments.</p></div></div>
+    <div className="page-heading"><div><span className="eyebrow">Workspace</span><h1>Projects</h1><p>Organise datasets, experiments and trained models.</p></div></div>
     {error && <div className="alert">{error}</div>}
     <form className="inline-create" onSubmit={create}><input value={name} onChange={e => setName(e.target.value)} placeholder="New project name" /><button className="primary" type="submit"><Plus size={16}/>Create project</button></form>
     <section className="project-grid">
-      {projects.map(p => <article className="project-card" key={p.id}><div className="project-top"><div className="project-icon"><Database size={18}/></div><span className="status">{p.problem_type}</span></div><h2>{p.name}</h2><p>{p.description || "No description"}</p><small>Updated {new Date(p.updated_at).toLocaleDateString()}</small></article>)}
+      {projects.map(p => <article className="project-card" key={p.id}><div className="project-top"><div className="project-icon"><Database size={18}/></div><div className="project-card-actions"><span className="status">{p.problem_type}</span><button className="icon-button danger-icon" title={`Delete ${p.name}`} aria-label={`Delete ${p.name}`} disabled={deletingId === p.id} onClick={() => removeProject(p)}><Trash2 size={15}/></button></div></div><h2>{p.name}</h2><p>{p.description || "No description"}</p><small>Updated {new Date(p.updated_at).toLocaleDateString()}</small></article>)}
       {!projects.length && <EmptyState title="Create your first project" text="Projects keep datasets and experiments together." action="Use the form above" onAction={() => document.querySelector<HTMLInputElement>(".inline-create input")?.focus()} />}
     </section>
   </>;
@@ -182,7 +214,7 @@ function Experiments() {
   async function train(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true); setResult(null);
-    try { setResult(await api("/experiments", { method: "POST", body: JSON.stringify({ project_id: projectId, dataset_id: datasetId, target, mode: "balanced", max_models: 5 }) })); }
+    try { setResult(await api("/experiments", { method: "POST", body: JSON.stringify({ project_id: projectId, dataset_id: datasetId, target, mode: "balanced", max_models: 8 }) })); }
     catch (err: any) { setResult({ error: err.message }); }
     finally { setLoading(false); }
   }
@@ -196,62 +228,73 @@ function Experiments() {
       <button className="primary" disabled={loading || !projectId || !datasetId || !target}>{loading ? "Training..." : "Start training"}</button>
     </form></article>
     {result?.error && <div className="alert">{result.error}</div>}
-    {leaderboard.length > 0 && <article className="panel"><div className="panel-head"><div><h2>Model leaderboard</h2><p>{result.problem_type} · best: {result.best_model}</p></div></div><div className="table-wrap"><table><thead><tr><th>Model</th><th>{result.primary_metric}</th><th>Details</th><th>Duration</th></tr></thead><tbody>{leaderboard.map((r: any) => <tr key={r.name}><td><b>{r.name}</b></td><td>{r.primary_score.toFixed(4)}</td><td>{Object.entries(r.metrics).map(([k,v]) => `${k}: ${(v as number).toFixed(3)}`).join(" · ")}</td><td>{r.duration_seconds.toFixed(2)}s</td></tr>)}</tbody></table></div></article>}
+    {leaderboard.length > 0 && <article className="panel"><div className="panel-head"><div><h2>Model leaderboard</h2><p>{result.problem_type} · best: {result.best_model}{result.primary_metric === "r2" ? " · R² measures variance explained; it is not accuracy" : ""}</p></div></div><div className="table-wrap"><table><thead><tr><th>Model</th><th>{result.primary_metric}</th><th>Details</th><th>Duration</th></tr></thead><tbody>{leaderboard.map((r: any) => <tr key={r.name}><td><b>{r.name}</b></td><td>{r.primary_score.toFixed(4)}{result.primary_metric === "r2" ? ` (${(r.primary_score * 100).toFixed(1)}%)` : ""}</td><td>{Object.entries(r.metrics).map(([k,v]) => `${k}: ${(v as number).toFixed(3)}`).join(" · ")}</td><td>{r.duration_seconds.toFixed(2)}s</td></tr>)}</tbody></table></div></article>}
   </>;
 }
 
 function Models() {
   const [models, setModels] = React.useState<any[]>([]);
-  React.useEffect(() => { api("/models").then(setModels).catch(() => setModels([])); }, []);
-  async function deploy(modelId: string) {
-    const name = window.prompt("Deployment name", "Local API");
-    if (name) await api(`/deployments?model_id=${encodeURIComponent(modelId)}&name=${encodeURIComponent(name)}`, { method: "POST" });
+  const [projects, setProjects] = React.useState<any[]>([]);
+  const [datasets, setDatasets] = React.useState<any[]>([]);
+  const [projectId, setProjectId] = React.useState("");
+  const [datasetId, setDatasetId] = React.useState("");
+  const [downloadError, setDownloadError] = React.useState("");
+  React.useEffect(() => {
+    api("/projects").then((items) => {
+      setProjects(items);
+      if (items[0]) setProjectId(items[0].id);
+    }).catch(() => setProjects([]));
+  }, []);
+  React.useEffect(() => {
+    if (!projectId) {
+      setModels([]);
+      setDatasets([]);
+      setDatasetId("");
+      return;
+    }
+    api(`/projects/${projectId}`).then((project) => {
+      setDatasets(project.datasets || []);
+      setDatasetId("");
+    }).catch(() => setDatasets([]));
+  }, [projectId]);
+  React.useEffect(() => {
+    if (!projectId) return;
+    const query = new URLSearchParams({ project_id: projectId });
+    if (datasetId) query.set("dataset_id", datasetId);
+    api(`/models?${query.toString()}`).then(setModels).catch(() => setModels([]));
+  }, [projectId, datasetId]);
+  async function download(modelId: string, modelName: string) {
+    setDownloadError("");
+    try {
+      await downloadModel(modelId, modelName);
+    } catch (err: any) {
+      setDownloadError(err.message);
+    }
   }
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Registry</span><h1>Models</h1><p>Export and deploy completed model artefacts.</p></div></div>
-    {models.length ? <article className="panel"><div className="table-wrap"><table><thead><tr><th>Model</th><th>Algorithm</th><th>Metric</th><th>Score</th><th>Stage</th><th></th></tr></thead><tbody>{models.map(m => <tr key={m.id}><td><b>{m.name}</b></td><td>{m.algorithm}</td><td>{m.primary_metric}</td><td>{m.primary_score.toFixed(4)}</td><td><span className="status">{m.stage}</span></td><td><button className="secondary" onClick={() => deploy(m.id)}>Deploy</button></td></tr>)}</tbody></table></div></article> :
+    <div className="page-heading"><div><span className="eyebrow">Registry</span><h1>Models</h1><p>Download and compare trained supervised models. Unlabeled clustering and anomaly results are reported from the training workspace.</p></div></div>
+    <article className="panel upload-panel">
+      <label>Project
+        <select value={projectId} onChange={e => setProjectId(e.target.value)}>
+          <option value="">Select project</option>
+          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>
+      <label>Dataset
+        <select value={datasetId} onChange={e => setDatasetId(e.target.value)}>
+          <option value="">All datasets in project</option>
+          {datasets.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
+      </label>
+    </article>
+    {downloadError && <div className="alert">{downloadError}</div>}
+    {models.length ? <article className="panel"><div className="table-wrap"><table><thead><tr><th>Project / Dataset</th><th>Target / Task</th><th>Model</th><th>Metric</th><th>Score</th><th>Trained</th><th></th></tr></thead><tbody>{models.map(m => <tr key={m.id}><td><b>{m.project?.name || "Unknown project"}</b><br/><small>{m.dataset?.name || "Unknown dataset"}</small></td><td><b>{m.experiment?.target || "-"}</b><br/><small>{m.experiment?.problem_type || "supervised"}</small></td><td><b>{m.name}</b><br/><small>{m.algorithm}</small></td><td>{m.primary_metric}</td><td>{m.primary_score.toFixed(4)}</td><td>{new Date(m.created_at).toLocaleDateString()}</td><td><button className="secondary" onClick={() => download(m.id, `${m.project?.name || "project"}-${m.dataset?.name || "dataset"}-${m.name}`)}>Download</button></td></tr>)}</tbody></table></div></article> :
       <EmptyState title="Run an experiment" text="Completed models will appear here with real validation metrics." action="Open experiments" onAction={() => location.assign("/experiments")} />}
-  </>;
-}
-
-function Deployments() {
-  const [deployments, setDeployments] = React.useState<any[]>([]);
-  const load = () => api("/deployments").then(setDeployments).catch(() => setDeployments([]));
-  React.useEffect(() => { void load(); }, []);
-  return <>
-    <div className="page-heading"><div><span className="eyebrow">MLOps</span><h1>Deployments</h1><p>Manage local prediction endpoints and monitoring.</p></div></div>
-    {deployments.length ? <section className="dataset-list">{deployments.map(d => <article className="dataset-row" key={d.id}><div className="project-icon"><Rocket size={18}/></div><div><b>{d.name}</b><small>{d.active ? "Active" : "Inactive"} · {d.id}</small></div></article>)}</section> :
-      <EmptyState title="No active deployments" text="Train a model, register it, and create a secured local API." action="Open models" onAction={() => location.assign("/models")} />}
   </>;
 }
 
 function SettingsPage() {
   return <><div className="page-heading"><div><span className="eyebrow">Account</span><h1>Settings</h1><p>Local workspace preferences.</p></div></div><article className="panel settings-panel"><h2>Local authentication</h2><p>Accounts and project data are stored in your local database. Configure <code>SECRET_KEY</code> before exposing the service.</p></article></>;
-}
-
-function Monitoring() {
-  const [predictions, setPredictions] = React.useState<any[]>([]);
-  const [deployments, setDeployments] = React.useState<any[]>([]);
-  React.useEffect(() => {
-    api("/predictions").then(setPredictions).catch(() => setPredictions([]));
-    api("/deployments").then(setDeployments).catch(() => setDeployments([]));
-  }, []);
-  const averageLatency = predictions.length
-    ? predictions.reduce((sum, item) => sum + item.latency_ms, 0) / predictions.length
-    : 0;
-  return <>
-    <div className="page-heading"><div><span className="eyebrow">MLOps</span><h1>Monitoring</h1><p>Live local prediction and deployment statistics.</p></div></div>
-    <section className="stats-grid">
-      <StatCard label="Predictions" value={predictions.length} detail="Recent prediction requests" tone="indigo"/>
-      <StatCard label="Active deployments" value={deployments.filter(d => d.active).length} detail="Secured local endpoints" tone="emerald"/>
-      <StatCard label="Average latency" value={`${averageLatency.toFixed(1)} ms`} detail="Across recent predictions" tone="amber"/>
-      <StatCard label="Deployments" value={deployments.length} detail="All registered endpoints" tone="rose"/>
-    </section>
-    <article className="panel"><div className="panel-head"><div><h2>Recent predictions</h2><p>Sensitive input values remain in the local database</p></div></div>
-      {predictions.length ? <div className="table-wrap"><table><thead><tr><th>Model</th><th>Prediction</th><th>Latency</th><th>Time</th></tr></thead><tbody>{predictions.map(p => <tr key={p.id}><td>{p.model_id.slice(0,8)}</td><td><code>{JSON.stringify(p.output)}</code></td><td>{p.latency_ms.toFixed(2)} ms</td><td>{new Date(p.created_at).toLocaleString()}</td></tr>)}</tbody></table></div> :
-        <div className="empty-table">No predictions recorded yet.</div>}
-    </article>
-  </>;
 }
 
 function App() {
@@ -272,7 +315,7 @@ function App() {
     } catch (err: any) { setError(err.message); }
   }
   if (!token) return <div className="auth-page"><div className="auth-card"><div className="brand"><div className="brand-mark"><BrainCircuit size={20}/></div><span>AutoML <b>Studio</b></span></div><h1>{mode === "login" ? "Welcome back" : "Create your workspace"}</h1><p>Build, train and deploy models without writing code.</p><form onSubmit={auth}><label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required/></label>{error && <div className="alert">{error}</div>}<button className="primary" type="submit">{mode === "login" ? "Sign in" : "Create account"}</button></form><button className="text-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in instead"}</button></div></div>;
-  return <Layout><Routes><Route path="/" element={<Overview/>}/><Route path="/projects" element={<Projects/>}/><Route path="/datasets" element={<Datasets/>}/><Route path="/experiments" element={<Experiments/>}/><Route path="/models" element={<Models/>}/><Route path="/deployments" element={<Deployments/>}/><Route path="/monitoring" element={<Monitoring/>}/><Route path="/settings" element={<SettingsPage/>}/></Routes></Layout>;
+  return <Layout><Routes><Route path="/" element={<Overview/>}/><Route path="/projects" element={<Projects/>}/><Route path="/datasets" element={<Datasets/>}/><Route path="/experiments" element={<Experiments/>}/><Route path="/models" element={<Models/>}/><Route path="/settings" element={<SettingsPage/>}/></Routes></Layout>;
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><BrowserRouter><App/></BrowserRouter></React.StrictMode>);
