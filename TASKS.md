@@ -1,0 +1,24 @@
+# AutoML Studio implementation checklist
+
+- [x] Repository architecture and task plan
+- [x] FastAPI application and SQLite/PostgreSQL-compatible persistence
+- [x] Authentication and project ownership
+- [x] Dataset ingestion, profiling and quality analysis
+- [x] Actual preprocessing and model training
+- [x] Classification and regression evaluation
+- [x] Model export and reload verification
+- [x] Predictions and local deployments
+- [x] Data drift monitoring
+- [x] React and TypeScript application
+- [x] Sample datasets
+- [x] Tests and documentation
+- [x] Docker Compose
+- [x] Clustering and anomaly detection
+- [x] Time-series lag forecasting
+- [x] Optuna random-forest optimization
+- [x] PDF experiment reports
+- [x] Model explanations
+- [x] Deployment metrics and schema endpoints
+- [x] Celery and Redis worker scaffolding
+- [ ] MLflow integration
+- [ ] ONNX export
