@@ -28,8 +28,8 @@ AutoML Studio is a local automated machine learning platform. It uploads structu
 ## Supported Data Modes
 
 - AutoML detects the workflow when a dataset is selected. Sample datasets use their catalog metadata; uploaded datasets use column names and date/numeric patterns, so review the detected target when one is shown.
-- **Labeled classification:** supervised target columns with two or more categories.
-- **Labeled regression:** supervised numeric target columns.
+- **Labeled classification:** supervised target columns with two or more categories, using numeric, categorical, and automatically vectorized text features.
+- **Labeled regression:** supervised numeric target columns, using numeric, categorical, and automatically vectorized text features.
 - **Unlabeled clustering:** numeric feature datasets without a target, using K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering or Gaussian Mixture Models.
 - **Anomaly detection:** numeric datasets without verified labels, using Isolation Forest, Local Outlier Factor or One-Class SVM.
 - **Time-series:** a numeric value column with sequential observations and internally generated lag features.
@@ -113,7 +113,8 @@ py -3 -m pytest
 - MLflow is not yet integrated as a tracking server.
 - ONNX export is not yet implemented.
 - The Models page groups runs by dataset, compares supervised candidates within each holdout evaluation, and lists completed clustering/anomaly runs with CSV export.
-- The implemented supervised library includes Logistic Regression, KNN, Decision Tree, Gaussian Naive Bayes, SVM, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Lasso, Elastic Net, KNN, Decision Tree, SVR, Random Forest, Extra Trees and Gradient Boosting for regression.
+- Supervised preprocessing detects text columns and vectorizes them with TF-IDF; missing text values are treated as empty strings, numeric-looking strings are converted to numeric features, and high-cardinality ID columns are excluded.
+- The supervised library includes Logistic Regression, KNN, Decision Tree, Gaussian Naive Bayes, SVM, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Lasso, Elastic Net, KNN, Decision Tree, SVR, Random Forest, Extra Trees and Gradient Boosting for regression. Dense-only Gaussian Naive Bayes and Gradient Boosting candidates are skipped when the prepared features are sparse.
 - The frontend exposes account, project, upload, supervised training and model registry workflows; advanced visual pipeline editing remains a future contribution area.
 - SQLite is suitable for laptop self-hosting. Use PostgreSQL and persistent storage for production.
 

@@ -83,6 +83,42 @@ def test_classification_training_and_reload(tmp_path):
     assert len(values) == 1
 
 
+def test_text_and_sparse_categorical_classification_training(tmp_path):
+    rows = 64
+    df = pd.DataFrame({
+        "review_text": [
+            None if index % 11 == 0 else
+            ("helpful and friendly service" if index % 2 else "slow and disappointing service")
+            for index in range(rows)
+        ],
+        "contract": ["annual" if index % 2 else "monthly" for index in range(rows)],
+        "monthly_charges": [25.0 + index % 17 for index in range(rows)],
+        "TotalCharges": ["" if index % 13 == 0 else str(100.0 + index * 12.5) for index in range(rows)],
+        "customerID": [f"C{index:04d}" for index in range(rows)],
+        "Churn": ["yes" if index % 2 else "no" for index in range(rows)],
+    })
+
+    result = train_experiment(df, "Churn", "binary_classification", max_models=8)
+
+    model_names = {model["name"] for model in result["leaderboard"]}
+    assert "Gaussian Naive Bayes" not in model_names
+    assert "Gradient Boosting" not in model_names
+    model = result["_artefacts"][result["best_model"]]
+    feature_transformers = model.named_steps["preprocessing"].named_steps["features"].transformers
+    assert any(name == "text_0" for name, _, _ in feature_transformers)
+
+    artifact = tmp_path / "text-classifier.joblib"
+    save_model(model, str(artifact))
+    values = predict(str(artifact), [{
+        "review_text": None,
+        "contract": "annual",
+        "monthly_charges": 40.0,
+        "TotalCharges": "250.0",
+        "customerID": "C9999",
+    }])
+    assert len(values) == 1
+
+
 def test_unsupervised_and_anomaly_training():
     df = pd.DataFrame({
         "x": [0.0, 0.2, 0.1, 10.0, 9.8, 10.2],

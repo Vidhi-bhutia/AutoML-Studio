@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,8 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.cluster import KMeans, MiniBatchKMeans, DBSCAN, AgglomerativeClustering
 from sklearn.mixture import GaussianMixture
 from sklearn.metrics import silhouette_score, davies_bouldin_score, calinski_harabasz_score
@@ -277,6 +279,76 @@ def recommend_workflow(
     }
 
 
+_TEXT_COLUMN_HINTS = {
+    "abstract", "answer", "article", "body", "comment", "content", "description",
+    "feedback", "headline", "message", "news", "note", "prompt", "query",
+    "notes", "question", "review", "sentence", "summary", "text", "title",
+    "transcript", "tweet",
+}
+
+
+def _column_name_tokens(column: str) -> set[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(column))
+    return set(re.findall(r"[a-z0-9]+", spaced.lower()))
+
+
+def _identifier_columns(df: pd.DataFrame) -> list[str]:
+    identifiers = []
+    for column in df.columns:
+        values = df[column].dropna()
+        unique_ratio = values.nunique() / max(len(values), 1)
+        if unique_ratio >= 0.5 and _column_name_tokens(str(column)).intersection({"id", "uuid"}):
+            identifiers.append(str(column))
+    return identifiers
+
+
+def _feature_roles(X: pd.DataFrame) -> tuple[list[str], list[str], list[str], list[str]]:
+    numeric = [str(column) for column in X.select_dtypes(include=[np.number]).columns]
+    numeric_strings = []
+    for column in X.columns:
+        if column in numeric:
+            continue
+        values = X[column].dropna()
+        if not len(values):
+            continue
+        converted = pd.to_numeric(values, errors="coerce")
+        if converted.notna().mean() >= 0.9 and converted.nunique() > 1:
+            numeric_strings.append(str(column))
+
+    text = []
+    categorical = []
+    for column in X.columns:
+        if column in numeric or column in numeric_strings:
+            continue
+        values = X[column].dropna().astype(str)
+        if not len(values) or values.nunique() <= 1:
+            categorical.append(str(column))
+            continue
+        unique_ratio = values.nunique() / len(values)
+        average_length = values.str.len().mean()
+        is_text = bool(_column_name_tokens(str(column)).intersection(_TEXT_COLUMN_HINTS))
+        is_text = is_text or (values.nunique() >= 10 and unique_ratio >= 0.05 and average_length >= 30)
+        (text if is_text else categorical).append(str(column))
+    return numeric, numeric_strings, categorical, text
+
+
+def _coerce_numeric_strings(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    converted = frame.copy()
+    for column in columns:
+        converted[column] = pd.to_numeric(converted[column], errors="coerce")
+    return converted
+
+
+def _normalize_text_values(values: Any) -> np.ndarray:
+    if isinstance(values, pd.DataFrame):
+        series = values.iloc[:, 0]
+    elif isinstance(values, pd.Series):
+        series = values
+    else:
+        series = pd.Series(np.asarray(values).reshape(-1))
+    return series.fillna("").astype(str).to_numpy()
+
+
 def build_training_data(df: pd.DataFrame, target: str):
     if target not in df.columns:
         raise ValueError(f"Target column '{target}' was not found")
@@ -286,11 +358,13 @@ def build_training_data(df: pd.DataFrame, target: str):
         raise ValueError(f"Target column '{target}' contains no usable values")
     X = df.drop(columns=[target])
     X = X.loc[:, X.notna().sum() > 0]
+    identifiers = _identifier_columns(X)
+    if identifiers:
+        X = X.drop(columns=identifiers)
     y = df[target]
     if X.shape[1] == 0:
         raise ValueError("No usable feature columns remain after removing empty columns")
-    numeric = X.select_dtypes(include=[np.number]).columns.tolist()
-    categorical = [c for c in X.columns if c not in numeric]
+    numeric, numeric_strings, categorical, text_columns = _feature_roles(X)
     numeric_pipe = Pipeline([
         ("imputer", SimpleImputer(strategy="median")),
         ("scaler", StandardScaler()),
@@ -299,14 +373,37 @@ def build_training_data(df: pd.DataFrame, target: str):
         ("imputer", SimpleImputer(strategy="most_frequent")),
         ("encoder", OneHotEncoder(handle_unknown="ignore")),
     ])
-    return X, y, ColumnTransformer([
-        ("numeric", numeric_pipe, numeric),
-        ("categorical", categorical_pipe, categorical),
+    transformers = []
+    numeric_columns = numeric + numeric_strings
+    if numeric_columns:
+        transformers.append(("numeric", numeric_pipe, numeric_columns))
+    if categorical:
+        transformers.append(("categorical", categorical_pipe, categorical))
+    for index, column in enumerate(text_columns):
+        text_pipe = Pipeline([
+            ("normalize", FunctionTransformer(_normalize_text_values, validate=False)),
+            ("tfidf", TfidfVectorizer(
+                max_features=10000,
+                ngram_range=(1, 2),
+                token_pattern=r"(?u)\b\w+\b",
+            )),
+        ])
+        transformers.append((f"text_{index}", text_pipe, column))
+    preprocessing = Pipeline([
+        ("coerce_numeric_strings", FunctionTransformer(
+            _coerce_numeric_strings,
+            kw_args={"columns": numeric_strings},
+            validate=False,
+        )),
+        ("features", ColumnTransformer(transformers, sparse_threshold=1.0)),
     ])
+    return X, y, preprocessing
 
 
 def train_experiment(df: pd.DataFrame, target: str, problem_type: str, max_models: int = 5) -> dict[str, Any]:
     X, y, preprocessing = build_training_data(df, target)
+    _, _, categorical_columns, text_columns = _feature_roles(X)
+    has_sparse_features = bool(categorical_columns or text_columns)
     if y.isna().any():
         raise ValueError(f"Target column '{target}' contains missing values")
     class_counts = y.value_counts(dropna=False)
@@ -341,6 +438,12 @@ def train_experiment(df: pd.DataFrame, target: str, problem_type: str, max_model
             ("Random Forest", RandomForestRegressor(n_estimators=100, random_state=42)),
             ("Extra Trees", ExtraTreesRegressor(n_estimators=100, random_state=42)),
             ("Gradient Boosting", GradientBoostingRegressor(random_state=42)),
+        ]
+    if has_sparse_features:
+        candidates = [
+            (name, estimator)
+            for name, estimator in candidates
+            if name not in {"Gaussian Naive Bayes", "Gradient Boosting"}
         ]
 
     results = []
