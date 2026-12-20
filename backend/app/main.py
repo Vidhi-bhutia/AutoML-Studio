@@ -3,11 +3,12 @@ import secrets
 import numpy as np
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ from app.ml.engine import (
     profile_dataset,
     quality_score,
     read_dataset,
+    recommend_workflow,
     save_model,
     train_experiment,
     train_unsupervised,
@@ -45,6 +47,101 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+SAMPLE_DATASETS = {
+    "iris": {
+        "filename": "iris.csv",
+        "title": "Iris species",
+        "category": "Classification",
+        "description": "Classify flower species from four measurements.",
+        "target": "target",
+        "workflow": "classification",
+        "source": "Scikit-learn built-in dataset",
+        "synthetic": False,
+    },
+    "wine": {
+        "filename": "wine.csv",
+        "title": "Wine cultivar",
+        "category": "Classification",
+        "description": "Identify one of three wine cultivars from chemical measurements.",
+        "target": "target",
+        "workflow": "classification",
+        "source": "Scikit-learn built-in dataset",
+        "synthetic": False,
+    },
+    "breast-cancer": {
+        "filename": "breast_cancer.csv",
+        "title": "Breast cancer diagnosis",
+        "category": "Classification",
+        "description": "Educational binary classification dataset; not for clinical use.",
+        "target": "target",
+        "workflow": "classification",
+        "source": "Wisconsin Diagnostic dataset via scikit-learn",
+        "synthetic": False,
+    },
+    "diabetes": {
+        "filename": "diabetes.csv",
+        "title": "Diabetes progression",
+        "category": "Regression",
+        "description": "Estimate a numeric disease-progression measure from patient features.",
+        "target": "target",
+        "workflow": "regression",
+        "source": "Scikit-learn built-in dataset",
+        "synthetic": False,
+    },
+    "customer-churn": {
+        "filename": "customer_churn_synthetic.csv",
+        "title": "Customer churn",
+        "category": "Classification",
+        "description": "Mixed numeric and categorical customer features with a churn label.",
+        "target": "churn",
+        "workflow": "classification",
+        "source": "Reproducibly generated example data",
+        "synthetic": True,
+    },
+    "house-prices": {
+        "filename": "house_prices_synthetic.csv",
+        "title": "House prices",
+        "category": "Regression",
+        "description": "Estimate sale price from property size, age, location and rooms.",
+        "target": "sale_price",
+        "workflow": "regression",
+        "source": "Reproducibly generated example data",
+        "synthetic": True,
+    },
+    "customer-segments": {
+        "filename": "customer_segments_unlabeled.csv",
+        "title": "Customer segments",
+        "category": "Clustering · unlabeled",
+        "description": "Discover customer groups without a target column.",
+        "target": None,
+        "workflow": "clustering",
+        "source": "Reproducibly generated example data",
+        "synthetic": True,
+    },
+    "transactions": {
+        "filename": "transactions_unlabeled.csv",
+        "title": "Transaction anomalies",
+        "category": "Anomaly detection · unlabeled",
+        "description": "Find unusual transactions; no ground-truth labels are included.",
+        "target": None,
+        "workflow": "anomaly_detection",
+        "source": "Reproducibly generated example data",
+        "synthetic": True,
+    },
+    "retail-sales": {
+        "filename": "retail_sales_timeseries_synthetic.csv",
+        "title": "Retail sales forecast",
+        "category": "Time-series forecasting",
+        "description": "Weekly sales with trend, yearly seasonality and promotion effects.",
+        "target": "sales",
+        "workflow": "time_series",
+        "value_column": "sales",
+        "time_column": "week_start",
+        "source": "Reproducibly generated example data",
+        "synthetic": True,
+    },
+}
 
 
 def current_user(authorization: str = Header(...), db: Session = Depends(get_db)) -> User:
@@ -204,6 +301,78 @@ def delete_project(project_id: str, db: Session = Depends(get_db), user: User = 
     return {"deleted": True}
 
 
+def sample_dataset_path(filename: str) -> Path:
+    return Path(__file__).resolve().parents[2] / "sample_datasets" / filename
+
+
+@app.get("/sample-datasets")
+def list_sample_datasets(user: User = Depends(current_user)):
+    catalog = []
+    for slug, details in SAMPLE_DATASETS.items():
+        path = sample_dataset_path(details["filename"])
+        if not path.is_file():
+            continue
+        frame = read_dataset(str(path))
+        catalog.append({
+            "slug": slug,
+            **details,
+            "rows": int(len(frame)),
+            "columns": int(len(frame.columns)),
+            "size_bytes": path.stat().st_size,
+        })
+    return catalog
+
+
+@app.post("/projects/{project_id}/sample-datasets/{slug}")
+def import_sample_dataset(
+    project_id: str,
+    slug: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    owned_project(db, project_id, user)
+    sample = SAMPLE_DATASETS.get(slug)
+    if not sample:
+        raise HTTPException(404, "Sample dataset not found")
+    source = sample_dataset_path(sample["filename"])
+    if not source.is_file():
+        raise HTTPException(404, "Sample dataset file is missing; regenerate sample datasets first")
+    frame = read_dataset(str(source))
+    path = settings.storage_path / "datasets" / f"{secrets.token_hex(8)}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, path)
+    profile = profile_dataset(frame)
+    profile["automl"] = {
+        key: sample[key]
+        for key in ("workflow", "target", "value_column", "time_column", "explanation")
+        if key in sample
+    }
+    quality = quality_score(frame)
+    dataset = Dataset(
+        project_id=project_id,
+        name=sample["filename"],
+        file_path=str(path),
+        rows=len(frame),
+        columns=len(frame.columns),
+        size_bytes=path.stat().st_size,
+        profile_json=json.dumps(profile),
+        quality_json=json.dumps(quality),
+    )
+    db.add(dataset)
+    db.commit()
+    db.refresh(dataset)
+    return {
+        "id": dataset.id,
+        "name": dataset.name,
+        "rows": dataset.rows,
+        "columns": dataset.columns,
+        "category": sample["category"],
+        "recommended_target": sample["target"],
+        "profile": profile,
+        "quality": quality,
+    }
+
+
 @app.post("/datasets")
 async def upload_dataset(
     project_id: str,
@@ -268,6 +437,14 @@ def dataset_preview(dataset_id: str, limit: int = 100, offset: int = 0, db: Sess
     return {"columns": [{"name": str(c), "dtype": str(df[c].dtype)} for c in df.columns],
             "rows": json.loads(frame.to_json(orient="records", date_format="iso")),
             "total": len(df), "offset": offset, "limit": limit}
+
+
+@app.get("/datasets/{dataset_id}/recommendation")
+def dataset_recommendation(dataset_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    dataset = get_owned_dataset(db, dataset_id, user)
+    df = read_dataset(dataset.file_path)
+    profile = json.loads(dataset.profile_json)
+    return recommend_workflow(df, dataset.name, profile.get("automl"))
 
 
 @app.get("/datasets/{dataset_id}/profile")
@@ -370,7 +547,85 @@ def start_unsupervised(
 ):
     owned_project(db, project_id, user)
     dataset = get_owned_dataset(db, dataset_id, user)
-    return train_unsupervised(read_dataset(dataset.file_path), algorithm, k, contamination)
+    result = train_unsupervised(read_dataset(dataset.file_path), algorithm, k, contamination)
+    experiment = Experiment(
+        project_id=project_id,
+        dataset_id=dataset_id,
+        target="",
+        problem_type=result["problem_type"],
+        status="completed",
+        config_json=json.dumps({
+            "algorithm": algorithm,
+            "k": k,
+            "contamination": contamination,
+        }),
+        results_json=json.dumps(result),
+        best_model=algorithm,
+    )
+    db.add(experiment)
+    db.commit()
+    db.refresh(experiment)
+    return {"id": experiment.id, **result}
+
+
+@app.get("/training/unsupervised/export")
+def export_unsupervised_rows(
+    project_id: str,
+    dataset_id: str,
+    algorithm: str = "kmeans",
+    k: int = 3,
+    contamination: float = 0.05,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    owned_project(db, project_id, user)
+    dataset = get_owned_dataset(db, dataset_id, user)
+    frame = read_dataset(dataset.file_path)
+    result = train_unsupervised(
+        frame,
+        algorithm,
+        k,
+        contamination,
+        include_row_results=True,
+    )
+    assignments = np.asarray(result["row_assignments"])
+    exported = frame.copy().reset_index(drop=True)
+    source_column = "automl_source_row"
+    suffix = 2
+    while source_column in exported.columns:
+        source_column = f"automl_source_row_{suffix}"
+        suffix += 1
+    exported.insert(0, source_column, np.arange(1, len(exported) + 1))
+
+    if result["problem_type"] == "anomaly_detection":
+        flagged = assignments == -1
+        exported = exported.iloc[np.flatnonzero(flagged)].copy()
+        score_column = "automl_anomaly_score"
+        suffix = 2
+        while score_column in exported.columns:
+            score_column = f"automl_anomaly_score_{suffix}"
+            suffix += 1
+        exported[score_column] = np.asarray(result["anomaly_scores"])[flagged]
+        filename = "flagged-anomalies.csv"
+    else:
+        cluster_column = "automl_cluster"
+        suffix = 2
+        while cluster_column in exported.columns:
+            cluster_column = f"automl_cluster_{suffix}"
+            suffix += 1
+        exported[cluster_column] = assignments
+        filename = "clustered-rows.csv"
+
+    def csv_chunks():
+        yield exported.iloc[:0].to_csv(index=False)
+        for start in range(0, len(exported), 1000):
+            yield exported.iloc[start:start + 1000].to_csv(index=False, header=False)
+
+    return StreamingResponse(
+        csv_chunks(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/training/time-series")
@@ -380,12 +635,13 @@ def start_time_series(
     value_column: str,
     horizon: int = 1,
     lag_count: int = 3,
+    time_column: Optional[str] = None,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
     owned_project(db, project_id, user)
     dataset = get_owned_dataset(db, dataset_id, user)
-    return train_time_series(read_dataset(dataset.file_path), value_column, horizon, lag_count)
+    return train_time_series(read_dataset(dataset.file_path), value_column, horizon, lag_count, time_column)
 
 
 @app.post("/training/optimise")
@@ -459,6 +715,59 @@ def list_models(
             "duration_seconds": trained_result.get("duration_seconds"),
             "project": {"id": project.id, "name": project.name} if project else None,
             "experiment": {"id": experiment.id, "target": experiment.target, "problem_type": experiment.problem_type},
+            "dataset": {"id": dataset.id, "name": dataset.name} if dataset else None,
+        })
+    return response
+
+
+@app.get("/analysis-runs")
+def list_analysis_runs(
+    project_id: Optional[str] = None,
+    dataset_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    projects = db.query(Project).filter(Project.owner_id == user.id).all()
+    project_ids = [project.id for project in projects]
+    if project_id:
+        project = owned_project(db, project_id, user)
+        project_ids = [project.id]
+    if dataset_id:
+        dataset = get_owned_dataset(db, dataset_id, user)
+        if dataset.project_id not in project_ids:
+            raise HTTPException(404, "Dataset not found")
+        project_ids = [dataset.project_id]
+    if not project_ids:
+        return []
+
+    query = db.query(Experiment).filter(
+        Experiment.project_id.in_(project_ids),
+        Experiment.problem_type.in_(("clustering", "anomaly_detection")),
+        Experiment.status == "completed",
+    )
+    if dataset_id:
+        query = query.filter(Experiment.dataset_id == dataset_id)
+    experiments = query.order_by(Experiment.created_at.desc()).all()
+    response = []
+    for experiment in experiments:
+        project = db.query(Project).filter(Project.id == experiment.project_id).first()
+        dataset = db.query(Dataset).filter(Dataset.id == experiment.dataset_id).first()
+        result = json.loads(experiment.results_json or "{}")
+        config = json.loads(experiment.config_json or "{}")
+        response.append({
+            "id": experiment.id,
+            "created_at": experiment.created_at.isoformat(),
+            "problem_type": experiment.problem_type,
+            "algorithm": config.get("algorithm", experiment.best_model),
+            "k": config.get("k", 3),
+            "contamination": config.get("contamination", 0.05),
+            "rows": result.get("rows", 0),
+            "clusters": result.get("clusters"),
+            "cluster_sizes": result.get("cluster_sizes", {}),
+            "flagged_samples": result.get("flagged_samples"),
+            "score_summary": result.get("score_summary", {}),
+            "metrics": result.get("metrics", {}),
+            "project": {"id": project.id, "name": project.name} if project else None,
             "dataset": {"id": dataset.id, "name": dataset.name} if dataset else None,
         })
     return response

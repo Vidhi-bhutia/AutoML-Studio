@@ -42,6 +42,26 @@ async function downloadModel(modelId: string, modelName: string) {
   URL.revokeObjectURL(url);
 }
 
+async function downloadCsv(path: string, filename: string) {
+  const token = localStorage.getItem("automl_token");
+  const response = await fetch(`${API}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Unable to download the results");
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 function IconButton({ children, label, onClick }: { children: React.ReactNode; label: string; onClick?: () => void }) {
   return <button className="icon-button" title={label} aria-label={label} onClick={onClick}>{children}</button>;
 }
@@ -206,40 +226,138 @@ function Experiments() {
   const [datasetId, setDatasetId] = React.useState("");
   const [target, setTarget] = React.useState("");
   const [columns, setColumns] = React.useState<string[]>([]);
+  const [recommendation, setRecommendation] = React.useState<any>(null);
   const [result, setResult] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(false);
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloadError, setDownloadError] = React.useState("");
+  const [forecastHorizon, setForecastHorizon] = React.useState(4);
   React.useEffect(() => { api("/projects").then(p => { setProjects(p); if (p[0]) setProjectId(p[0].id); }).catch(() => {}); }, []);
   React.useEffect(() => { if (projectId) api(`/projects/${projectId}`).then(p => setDatasets(p.datasets ?? [])).catch(() => setDatasets([])); }, [projectId]);
-  React.useEffect(() => { if (datasetId) api(`/datasets/${datasetId}/preview?limit=1`).then(p => setColumns(p.columns.map((c: any) => c.name))).catch(() => setColumns([])); }, [datasetId]);
+  React.useEffect(() => {
+    if (!datasetId) {
+      setColumns([]);
+      setTarget("");
+      setRecommendation(null);
+      return;
+    }
+    setResult(null);
+    setRecommendation(null);
+    Promise.all([
+      api(`/datasets/${datasetId}/preview?limit=1`),
+      api(`/datasets/${datasetId}/recommendation`),
+    ]).then(([preview, detected]) => {
+      setColumns(preview.columns.map((column: any) => column.name));
+      setRecommendation(detected);
+      setTarget(detected.target || "");
+    }).catch((err: any) => {
+      setColumns([]);
+      setRecommendation({ workflow: "unsupported", explanation: err.message });
+    });
+  }, [datasetId]);
   async function train(e: React.FormEvent) {
     e.preventDefault();
-    setLoading(true); setResult(null);
-    try { setResult(await api("/experiments", { method: "POST", body: JSON.stringify({ project_id: projectId, dataset_id: datasetId, target, mode: "balanced", max_models: 8 }) })); }
-    catch (err: any) { setResult({ error: err.message }); }
-    finally { setLoading(false); }
+    setLoading(true);
+    setResult(null);
+    setDownloadError("");
+    const params = new URLSearchParams({ project_id: projectId, dataset_id: datasetId });
+    try {
+      if (recommendation.workflow === "classification" || recommendation.workflow === "regression") {
+        setResult(await api("/experiments", {
+          method: "POST",
+          body: JSON.stringify({ project_id: projectId, dataset_id: datasetId, target, mode: "balanced", max_models: 8 }),
+        }));
+      } else if (recommendation.workflow === "time_series") {
+        params.set("value_column", recommendation.value_column);
+        params.set("horizon", String(forecastHorizon));
+        if (recommendation.time_column) params.set("time_column", recommendation.time_column);
+        setResult(await api(`/training/time-series?${params.toString()}`, { method: "POST" }));
+      } else {
+        params.set("algorithm", recommendation.workflow === "anomaly_detection" ? "isolation_forest" : "kmeans");
+        setResult(await api(`/training/unsupervised?${params.toString()}`, { method: "POST" }));
+      }
+    } catch (err: any) {
+      setResult({ error: err.message });
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function downloadUnsupervisedRows() {
+    if (!result || !projectId || !datasetId) return;
+    setDownloading(true);
+    setDownloadError("");
+    const params = new URLSearchParams({
+      project_id: projectId,
+      dataset_id: datasetId,
+      algorithm: result.algorithm,
+      k: String(result.k ?? 3),
+      contamination: String(result.contamination ?? 0.05),
+    });
+    const isAnomaly = result.problem_type === "anomaly_detection";
+    try {
+      await downloadCsv(
+        `/training/unsupervised/export?${params.toString()}`,
+        isAnomaly ? "flagged-anomalies.csv" : "clustered-rows.csv",
+      );
+    } catch (err: any) {
+      setDownloadError(err.message);
+    } finally {
+      setDownloading(false);
+    }
   }
   const leaderboard = result?.leaderboard ?? [];
+  const supervised = recommendation?.workflow === "classification" || recommendation?.workflow === "regression";
+  const detectedTitle: Record<string, string> = {
+    classification: "Classification",
+    regression: "Regression",
+    clustering: "Clustering",
+    anomaly_detection: "Anomaly detection",
+    time_series: "Time-series forecasting",
+    unsupported: "Cannot detect a supported workflow",
+  };
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Training</span><h1>Experiments</h1><p>Train and compare real machine learning models.</p></div></div>
+    <div className="page-heading"><div><span className="eyebrow">Automatic model selection</span><h1>Experiments</h1><p>Select a dataset; AutoML detects its task and runs the matching analysis.</p></div></div>
     <article className="panel upload-panel"><form onSubmit={train}>
       <label>Project<select value={projectId} onChange={e => setProjectId(e.target.value)}><option value="">Select project</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <label>Dataset<select value={datasetId} onChange={e => setDatasetId(e.target.value)}><option value="">Select dataset</option>{datasets.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-      <label>Target<select value={target} onChange={e => setTarget(e.target.value)}><option value="">Select target</option>{columns.map(c => <option key={c} value={c}>{c}</option>)}</select></label>
-      <button className="primary" disabled={loading || !projectId || !datasetId || !target}>{loading ? "Training..." : "Start training"}</button>
+      {recommendation && <div className="workflow-detection">
+        <span className="eyebrow">Automatically detected</span>
+        <b>{detectedTitle[recommendation.workflow] || "Analyzing dataset..."}</b>
+        <p>{recommendation.explanation}</p>
+        {supervised && <label>Detected target<select value={target} onChange={e => setTarget(e.target.value)}>{columns.map(c => <option key={c} value={c}>{c}</option>)}</select></label>}
+        {recommendation.workflow === "time_series" && <label>Forecast periods<input type="number" min="1" max="52" value={forecastHorizon} onChange={e => setForecastHorizon(Number(e.target.value))}/></label>}
+        <small>Detection confidence: {recommendation.confidence}</small>
+      </div>}
+      <button className="primary" disabled={loading || !projectId || !datasetId || !recommendation || recommendation.workflow === "unsupported" || (supervised && !target) || (recommendation.workflow === "time_series" && !recommendation.value_column)}>{loading ? "Analyzing..." : "Run detected workflow"}</button>
     </form></article>
     {result?.error && <div className="alert">{result.error}</div>}
     {leaderboard.length > 0 && <article className="panel"><div className="panel-head"><div><h2>Model leaderboard</h2><p>{result.problem_type} · best: {result.best_model}{result.primary_metric === "r2" ? " · R² measures variance explained; it is not accuracy" : ""}</p></div></div><div className="table-wrap"><table><thead><tr><th>Model</th><th>{result.primary_metric}</th><th>Details</th><th>Duration</th></tr></thead><tbody>{leaderboard.map((r: any) => <tr key={r.name}><td><b>{r.name}</b></td><td>{r.primary_score.toFixed(4)}{result.primary_metric === "r2" ? ` (${(r.primary_score * 100).toFixed(1)}%)` : ""}</td><td>{Object.entries(r.metrics).map(([k,v]) => `${k}: ${(v as number).toFixed(3)}`).join(" · ")}</td><td>{r.duration_seconds.toFixed(2)}s</td></tr>)}</tbody></table></div></article>}
+    {result && !result.error && !leaderboard.length && <article className="panel discovery-result">
+      <div className="panel-head"><div><h2>{result.problem_type === "time_series" ? "Forecast result" : result.problem_type === "clustering" ? "Cluster result" : "Anomaly result"}</h2><p>{result.algorithm || result.value_column} · {result.rows || result.observations} observations</p></div></div>
+      <div className="discovery-metrics">
+        {result.metrics && Object.entries(result.metrics).map(([key, value]) => <div key={key}><span>{key.replace(/_/g, " ")}</span><b>{typeof value === "number" ? value.toFixed(4) : String(value)}</b></div>)}
+        {typeof result.clusters === "number" && <div><span>Clusters found</span><b>{result.clusters}</b></div>}
+        {typeof result.flagged_samples === "number" && <div><span>Flagged samples</span><b>{result.flagged_samples}</b></div>}
+        {result.forecast && <div className="forecast-values"><span>Forecast</span><b>{result.forecast.map((value: number) => value.toFixed(1)).join(" · ")}</b></div>}
+      </div>
+      {result.problem_type === "anomaly_detection" && <p className="metric-note">Anomaly scores are not accuracy; no ground-truth labels were supplied.</p>}
+      {(result.problem_type === "anomaly_detection" || result.problem_type === "clustering") && <div className="discovery-actions">
+        <button className="secondary" type="button" onClick={downloadUnsupervisedRows} disabled={downloading}>{downloading ? "Preparing CSV..." : result.problem_type === "anomaly_detection" ? "Download flagged rows (CSV)" : "Download rows with cluster labels (CSV)"}</button>
+        {downloadError && <p className="alert">{downloadError}</p>}
+      </div>}
+    </article>}
   </>;
 }
 
 function Models() {
   const [models, setModels] = React.useState<any[]>([]);
+  const [analysisRuns, setAnalysisRuns] = React.useState<any[]>([]);
   const [projects, setProjects] = React.useState<any[]>([]);
   const [datasets, setDatasets] = React.useState<any[]>([]);
   const [projectId, setProjectId] = React.useState("");
   const [datasetId, setDatasetId] = React.useState("");
-  const [experimentId, setExperimentId] = React.useState("");
   const [downloadError, setDownloadError] = React.useState("");
+  const [analysisRunsError, setAnalysisRunsError] = React.useState("");
   React.useEffect(() => {
     api("/projects").then((items) => {
       setProjects(items);
@@ -249,15 +367,14 @@ function Models() {
   React.useEffect(() => {
     if (!projectId) {
       setModels([]);
+      setAnalysisRuns([]);
       setDatasets([]);
       setDatasetId("");
-      setExperimentId("");
       return;
     }
     api(`/projects/${projectId}`).then((project) => {
       setDatasets(project.datasets || []);
       setDatasetId("");
-      setExperimentId("");
     }).catch(() => setDatasets([]));
   }, [projectId]);
   React.useEffect(() => {
@@ -265,24 +382,28 @@ function Models() {
     const query = new URLSearchParams({ project_id: projectId });
     if (datasetId) query.set("dataset_id", datasetId);
     api(`/models?${query.toString()}`).then(setModels).catch(() => setModels([]));
+    setAnalysisRunsError("");
+    api(`/analysis-runs?${query.toString()}`)
+      .then(setAnalysisRuns)
+      .catch((err: any) => {
+        setAnalysisRuns([]);
+        setAnalysisRunsError(err.message === "Not Found"
+          ? "The backend still returns 404 for analysis history. Stop duplicate Uvicorn servers on port 8000, then start one server from the backend folder."
+          : `Could not load clustering/anomaly run history: ${err.message}`);
+      });
   }, [projectId, datasetId]);
-  const experiments = React.useMemo(() => {
-    const unique = new Map<string, any>();
+  const comparisons = React.useMemo(() => {
+    const grouped = new Map<string, any[]>();
     for (const model of models) {
-      if (!unique.has(model.experiment_id)) unique.set(model.experiment_id, model);
+      if (!grouped.has(model.experiment_id)) grouped.set(model.experiment_id, []);
+      grouped.get(model.experiment_id)!.push(model);
     }
-    return Array.from(unique.values());
+    return Array.from(grouped, ([experimentId, candidates]) => ({
+      experimentId,
+      run: candidates[0],
+      candidates: candidates.sort((a, b) => Number(b.is_best) - Number(a.is_best)),
+    }));
   }, [models]);
-  React.useEffect(() => {
-    if (!experiments.some((experiment) => experiment.experiment_id === experimentId)) {
-      setExperimentId(experiments[0]?.experiment_id || "");
-    }
-  }, [experiments, experimentId]);
-  const comparison = models
-    .filter((model) => model.experiment_id === experimentId)
-    .sort((a, b) => Number(b.is_best) - Number(a.is_best));
-  const bestModel = comparison.find((model) => model.is_best);
-  const metricNames = Array.from(new Set(comparison.flatMap((model) => Object.keys(model.metrics || {}))));
   async function download(modelId: string, modelName: string) {
     setDownloadError("");
     try {
@@ -291,8 +412,26 @@ function Models() {
       setDownloadError(err.message);
     }
   }
+  async function downloadAnalysisRows(run: any) {
+    setDownloadError("");
+    const params = new URLSearchParams({
+      project_id: projectId,
+      dataset_id: run.dataset.id,
+      algorithm: run.algorithm,
+      k: String(run.k),
+      contamination: String(run.contamination),
+    });
+    try {
+      await downloadCsv(
+        `/training/unsupervised/export?${params.toString()}`,
+        run.problem_type === "anomaly_detection" ? "flagged-anomalies.csv" : "clustered-rows.csv",
+      );
+    } catch (err: any) {
+      setDownloadError(err.message);
+    }
+  }
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Model selection</span><h1>Compare trained models</h1><p>Choose a project, dataset and training run to compare candidates on the same holdout evaluation.</p></div></div>
+    <div className="page-heading"><div><span className="eyebrow">Model selection</span><h1>Compare trained models</h1><p>Choose a project and optionally filter by dataset. Every run is shown, with candidates compared only against their own holdout evaluation.</p></div></div>
     <article className="panel upload-panel">
       <div className="model-filters">
         <label>Project
@@ -307,37 +446,51 @@ function Models() {
             {datasets.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         </label>
-        <label>Training run
-          <select value={experimentId} onChange={e => setExperimentId(e.target.value)} disabled={!experiments.length}>
-            {!experiments.length && <option value="">No completed training runs</option>}
-            {experiments.map((experiment) => (
-              <option key={experiment.experiment_id} value={experiment.experiment_id}>
-                {experiment.dataset?.name || "Dataset"} · {experiment.experiment?.target || "No target"} · {new Date(experiment.created_at).toLocaleString()}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
     </article>
     {downloadError && <div className="alert">{downloadError}</div>}
-    {bestModel && <article className="best-model-card">
-      <div className="best-model-copy"><span className="eyebrow">Recommended model · best holdout score</span><h2>{bestModel.name}</h2><p>{bestModel.project?.name} / {bestModel.dataset?.name} · target: {bestModel.experiment?.target} · {bestModel.experiment?.problem_type}</p></div>
-      <div className="best-model-score"><span>{bestModel.primary_metric}</span><strong>{bestModel.primary_score.toFixed(4)}</strong></div>
-      <button className="primary" onClick={() => download(bestModel.id, `${bestModel.project?.name || "project"}-${bestModel.dataset?.name || "dataset"}-${bestModel.name}`)}>Download best model</button>
-    </article>}
-    {comparison.length ? <article className="panel comparison-panel">
-      <div className="panel-head"><div><h2>Candidate comparison</h2><p>{comparison.length} models · {comparison[0].experiment?.problem_type} · same training run and holdout split</p></div></div>
-      <div className="table-wrap"><table><thead><tr><th>Rank</th><th>Model</th><th>Primary score ({comparison[0].primary_metric})</th>{metricNames.map(metric => <th key={metric}>{metric}</th>)}<th>Train time</th></tr></thead><tbody>
-        {comparison.map((model, index) => <tr key={model.id} className={model.is_best ? "best-model-row" : ""}>
-          <td>{model.is_best ? <span className="best-badge">BEST</span> : index + 1}</td>
-          <td><b>{model.name}</b><br/><small>{model.algorithm}</small></td>
-          <td><b>{model.primary_score.toFixed(4)}</b></td>
-          {metricNames.map(metric => <td key={metric}>{typeof model.metrics?.[metric] === "number" ? model.metrics[metric].toFixed(4) : "—"}</td>)}
-          <td>{typeof model.duration_seconds === "number" ? `${model.duration_seconds.toFixed(2)}s` : "—"}</td>
-        </tr>)}
-      </tbody></table></div>
-      {comparison[0].primary_metric === "r2" && <p className="metric-note">R² is the share of target variance explained by the model; it is not classification accuracy. Higher is better, with 1.0 indicating a perfect fit.</p>}
-    </article> : <EmptyState title="No completed runs for this selection" text="Train models for this project and dataset to compare their holdout metrics here." action="Open experiments" onAction={() => location.assign("/experiments")} />}
+    {analysisRunsError && <div className="alert">{analysisRunsError}</div>}
+    {comparisons.map(({ experimentId, run, candidates }) => {
+      const bestModel = candidates.find((model: any) => model.is_best);
+      const metricNames = Array.from(new Set(candidates.flatMap((model: any) => Object.keys(model.metrics || {}))))
+        .filter(metric => metric !== run.primary_metric);
+      const otherModels = candidates.filter((model: any) => !model.is_best);
+      return <article className="panel model-run-card" key={experimentId}>
+        <div className="model-run-title">
+          <div><span className="eyebrow">Dataset file</span><h2>{run.dataset?.name || "Dataset"}</h2><p>{run.experiment?.target ? `Target: ${run.experiment.target} · ` : ""}{run.experiment?.problem_type} · {new Date(run.created_at).toLocaleString()}</p></div>
+        </div>
+        {bestModel && <div className="model-run-best">
+          <div><span className="eyebrow">Best model</span><strong>{bestModel.name}</strong><small>{bestModel.primary_metric}: {bestModel.primary_score.toFixed(4)}</small></div>
+          <button className="primary" onClick={() => download(bestModel.id, `${bestModel.project?.name || "project"}-${bestModel.dataset?.name || "dataset"}-${bestModel.name}`)}>Download best model</button>
+        </div>}
+        {otherModels.length > 0 && <details className="other-models">
+          <summary>View {otherModels.length} other models</summary>
+          <div className="table-wrap"><table><thead><tr><th>Model</th><th>Primary score ({run.primary_metric})</th>{metricNames.map(metric => <th key={metric}>{metric}</th>)}<th>Train time</th><th>Download</th></tr></thead><tbody>
+            {otherModels.map((model: any) => <tr key={model.id}>
+              <td><b>{model.name}</b><br/><small>{model.algorithm}</small></td>
+              <td><b>{model.primary_score.toFixed(4)}</b></td>
+              {metricNames.map(metric => <td key={metric}>{typeof model.metrics?.[metric] === "number" ? model.metrics[metric].toFixed(4) : "—"}</td>)}
+              <td>{typeof model.duration_seconds === "number" ? `${model.duration_seconds.toFixed(2)}s` : "—"}</td>
+              <td><button className="secondary" onClick={() => download(model.id, `${model.project?.name || "project"}-${model.dataset?.name || "dataset"}-${model.name}`)}>Download</button></td>
+            </tr>)}
+          </tbody></table></div>
+        </details>}
+        {run.primary_metric === "r2" && <p className="metric-note">R² measures target variance explained; it is not classification accuracy.</p>}
+      </article>;
+    })}
+    {analysisRuns.map((run) => <article className="panel analysis-run-card" key={run.id}>
+      <div className="analysis-run-heading">
+        <div><span className="eyebrow">{run.problem_type === "anomaly_detection" ? "Anomaly analysis" : "Clustering analysis"}</span><h2>{run.dataset?.name || "Dataset"}</h2><p>{run.algorithm.replace(/_/g, " ")} · {new Date(run.created_at).toLocaleString()}</p></div>
+        <button className="secondary" onClick={() => downloadAnalysisRows(run)}>{run.problem_type === "anomaly_detection" ? "Download flagged rows (CSV)" : "Download clustered rows (CSV)"}</button>
+      </div>
+      <div className="analysis-run-metrics">
+        <div><span>Rows analyzed</span><b>{run.rows}</b></div>
+        {run.problem_type === "anomaly_detection" ? <div><span>Flagged anomalies</span><b>{run.flagged_samples}</b></div> : <div><span>Clusters found</span><b>{run.clusters}</b></div>}
+        {Object.entries(run.metrics || {}).map(([key, value]) => <div key={key}><span>{key.replace(/_/g, " ")}</span><b>{typeof value === "number" ? value.toFixed(4) : String(value)}</b></div>)}
+      </div>
+      {run.problem_type === "anomaly_detection" && <p className="metric-note">Anomaly scores are not accuracy; no ground-truth labels were supplied.</p>}
+    </article>)}
+    {!comparisons.length && !analysisRuns.length && !analysisRunsError && <EmptyState title="No completed runs for this selection" text="Train models for this project and dataset to compare their holdout metrics here." action="Open experiments" onAction={() => location.assign("/experiments")} />}
   </>;
 }
 

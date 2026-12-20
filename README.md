@@ -13,12 +13,13 @@ AutoML Studio is a local automated machine learning platform. It uploads structu
 - Dataset preview, profiling and transparent quality scoring
 - Numeric, categorical and mixed preprocessing pipelines
 - Classification and regression model comparison
-- Per-experiment leaderboard with all candidate metrics and a single best-model download
+- Per-experiment comparison with the best model highlighted and all candidates downloadable
 - Logistic, KNN, decision tree, naive Bayes, SVM, random forest, extra-trees and gradient-boosting training
 - Holdout test evaluation and reloadable `.joblib` exports
 - Responsive light/dark React interface
 - K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering and Gaussian Mixture clustering
 - Isolation Forest, Local Outlier Factor and One-Class SVM anomaly scoring
+- CSV downloads for flagged anomaly rows and rows annotated with cluster labels
 - Lag-feature random forest time-series forecasting
 - Optuna hyperparameter trials
 - Native tree and linear model feature explanations
@@ -26,6 +27,7 @@ AutoML Studio is a local automated machine learning platform. It uploads structu
 
 ## Supported Data Modes
 
+- AutoML detects the workflow when a dataset is selected. Sample datasets use their catalog metadata; uploaded datasets use column names and date/numeric patterns, so review the detected target when one is shown.
 - **Labeled classification:** supervised target columns with two or more categories.
 - **Labeled regression:** supervised numeric target columns.
 - **Unlabeled clustering:** numeric feature datasets without a target, using K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering or Gaussian Mixture Models.
@@ -98,8 +100,6 @@ cd sample_datasets
 py -3 generate_samples.py
 ```
 
-Generated Iris, Breast Cancer and Diabetes datasets come from scikit-learn. These are educational datasets, not clinical or financial advice.
-
 ## Tests
 
 ```powershell
@@ -112,7 +112,7 @@ py -3 -m pytest
 - Training runs synchronously in the local FastAPI process.
 - MLflow is not yet integrated as a tracking server.
 - ONNX export is not yet implemented.
-- The Models page compares candidate models within one selected training run; its best model is selected using that run's primary holdout metric.
+- The Models page groups runs by dataset, compares supervised candidates within each holdout evaluation, and lists completed clustering/anomaly runs with CSV export.
 - The implemented supervised library includes Logistic Regression, KNN, Decision Tree, Gaussian Naive Bayes, SVM, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Lasso, Elastic Net, KNN, Decision Tree, SVR, Random Forest, Extra Trees and Gradient Boosting for regression.
 - The frontend exposes account, project, upload, supervised training and model registry workflows; advanced visual pipeline editing remains a future contribution area.
 - SQLite is suitable for laptop self-hosting. Use PostgreSQL and persistent storage for production.

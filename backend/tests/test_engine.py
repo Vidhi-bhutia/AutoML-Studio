@@ -4,6 +4,7 @@ from app.ml.engine import (
     detect_problem_type,
     profile_dataset,
     quality_score,
+    recommend_workflow,
     save_model,
     predict,
     train_experiment,
@@ -29,6 +30,30 @@ def test_problem_detection_requires_target_continuity():
     assert problem == "binary_classification"
     problem, _ = detect_problem_type(categorical, "target")
     assert problem == "multiclass_classification"
+
+
+def test_workflow_detection_covers_labeled_unlabeled_and_time_series_data():
+    labeled = pd.DataFrame({"feature": [1, 2, 3, 4], "target": [0, 1, 0, 1]})
+    detected = recommend_workflow(labeled, "labeled.csv")
+    assert detected["workflow"] == "classification"
+    assert detected["target"] == "target"
+
+    unlabeled = pd.DataFrame({"visits": [2, 4, 8], "spend": [10.0, 25.0, 70.0]})
+    detected = recommend_workflow(unlabeled, "customers.csv")
+    assert detected["workflow"] == "clustering"
+    assert detected["target"] is None
+
+    unsupported = recommend_workflow(pd.DataFrame({"name": ["a", "b"]}), "names.csv")
+    assert unsupported["workflow"] == "unsupported"
+
+    series = pd.DataFrame({
+        "week_start": pd.date_range("2025-01-01", periods=12, freq="W"),
+        "sales": [float(value) for value in range(12)],
+    })
+    detected = recommend_workflow(series, "retail.csv")
+    assert detected["workflow"] == "time_series"
+    assert detected["value_column"] == "sales"
+    assert detected["time_column"] == "week_start"
 
 
 def test_training_rejects_an_all_missing_target():
@@ -77,3 +102,12 @@ def test_time_series_lag_forecast_and_optuna():
     assert len(forecast["forecast"]) == 3
     assert forecast["problem_type"] == "time_series"
     assert "mae" in forecast["metrics"]
+
+    dated = pd.DataFrame({
+        "date": pd.date_range("2025-01-01", periods=40, freq="D"),
+        "sales": [float(i) + (i % 3) for i in range(40)],
+    })
+    shuffled = dated.sample(frac=1, random_state=7)
+    ordered_result = train_time_series(dated, "sales", horizon=3, lag_count=3, time_column="date")
+    shuffled_result = train_time_series(shuffled, "sales", horizon=3, lag_count=3, time_column="date")
+    assert shuffled_result["forecast"] == ordered_result["forecast"]

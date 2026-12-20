@@ -162,6 +162,121 @@ def detect_problem_type(df: pd.DataFrame, target: str) -> tuple[str, str]:
     return "multiclass_classification", f"The target has {unique} categories."
 
 
+def recommend_workflow(
+    df: pd.DataFrame,
+    dataset_name: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if df.empty or df.isna().all(axis=None):
+        return {
+            "workflow": "unsupported",
+            "target": None,
+            "value_column": None,
+            "time_column": None,
+            "confidence": "high",
+            "explanation": "The dataset has no usable values.",
+            "target_candidates": [],
+        }
+
+    metadata = metadata or {}
+    workflow = metadata.get("workflow")
+    if workflow:
+        return {
+            "workflow": workflow,
+            "target": metadata.get("target"),
+            "value_column": metadata.get("value_column"),
+            "time_column": metadata.get("time_column"),
+            "confidence": "high",
+            "explanation": metadata.get("explanation", "Workflow identified from the sample dataset description."),
+            "target_candidates": [metadata["target"]] if metadata.get("target") else [],
+        }
+
+    lowered_name = dataset_name.lower()
+    date_columns = []
+    for column in df.columns:
+        series = df[column]
+        column_name = str(column).lower()
+        if pd.api.types.is_datetime64_any_dtype(series):
+            date_columns.append(str(column))
+        elif any(token in column_name for token in ("date", "time", "timestamp", "week", "month")):
+            values = series.dropna().astype(str)
+            if len(values):
+                parsed = pd.to_datetime(values, errors="coerce", format="mixed")
+                if parsed.notna().mean() >= 0.8:
+                    date_columns.append(str(column))
+
+    numeric_columns = [
+        str(column) for column in df.select_dtypes(include=np.number).columns
+        if df[column].notna().any()
+    ]
+    if date_columns and numeric_columns:
+        preferred_series = next(
+            (column for column in numeric_columns if any(token in column.lower() for token in ("sales", "revenue", "amount", "value"))),
+            numeric_columns[0],
+        )
+        return {
+            "workflow": "time_series",
+            "target": None,
+            "value_column": preferred_series,
+            "time_column": date_columns[0],
+            "confidence": "medium",
+            "explanation": f"Detected time-like column '{date_columns[0]}' and numeric series '{preferred_series}'.",
+            "target_candidates": [],
+        }
+
+    priorities = ("target", "label", "class", "outcome", "diagnosis", "churn", "sale_price", "price", "species", "y")
+    normalized = {str(column).strip().lower().replace(" ", "_"): str(column) for column in df.columns}
+    candidates = [
+        normalized[name]
+        for name in priorities
+        if name in normalized and df[normalized[name]].notna().any()
+    ]
+    if candidates:
+        target = candidates[0]
+        problem_type, explanation = detect_problem_type(df, target)
+        workflow = "classification" if "classification" in problem_type else "regression"
+        return {
+            "workflow": workflow,
+            "target": target,
+            "value_column": None,
+            "time_column": None,
+            "confidence": "medium",
+            "explanation": f"Detected likely target column '{target}'. {explanation}",
+            "target_candidates": candidates,
+        }
+
+    if not numeric_columns:
+        return {
+            "workflow": "unsupported",
+            "target": None,
+            "value_column": None,
+            "time_column": None,
+            "confidence": "medium",
+            "explanation": "No likely target or usable numeric feature columns were found.",
+            "target_candidates": [],
+        }
+
+    if "anomal" in lowered_name or "transaction" in lowered_name or "fraud" in lowered_name:
+        return {
+            "workflow": "anomaly_detection",
+            "target": None,
+            "value_column": None,
+            "time_column": None,
+            "confidence": "low",
+            "explanation": "No target column found; the filename suggests an anomaly-detection task.",
+            "target_candidates": [],
+        }
+    return {
+        "workflow": "clustering",
+        "target": None,
+        "value_column": None,
+        "time_column": None,
+        "confidence": "low",
+        "explanation": "No likely target column was found; clustering is the default unsupervised workflow.",
+        "target_candidates": [],
+    }
+
+
 def build_training_data(df: pd.DataFrame, target: str):
     if target not in df.columns:
         raise ValueError(f"Target column '{target}' was not found")
@@ -294,6 +409,7 @@ def train_unsupervised(
     algorithm: str = "kmeans",
     k: int = 3,
     contamination: float = 0.05,
+    include_row_results: bool = False,
 ) -> dict[str, Any]:
     X = df.select_dtypes(include=[np.number]).replace([np.inf, -np.inf], np.nan)
     X = X.dropna(axis=1, how="all")
@@ -331,7 +447,7 @@ def train_unsupervised(
     if algorithm in {"isolation_forest", "local_outlier_factor", "one_class_svm"}:
         flagged = int(np.sum(labels == -1))
         scores = model.decision_function(X) if hasattr(model, "decision_function") else model.score_samples(X)
-        return {
+        result = {
             "algorithm": algorithm,
             "problem_type": "anomaly_detection",
             "rows": int(len(X)),
@@ -343,6 +459,10 @@ def train_unsupervised(
                 "mean": float(np.mean(scores)),
             },
         }
+        if include_row_results:
+            result["row_assignments"] = labels.astype(int).tolist()
+            result["anomaly_scores"] = (-scores).astype(float).tolist()
+        return result
 
     unique_labels = np.unique(labels)
     usable = len(unique_labels) > 1 and len(unique_labels) < len(labels)
@@ -352,7 +472,7 @@ def train_unsupervised(
         metrics["davies_bouldin"] = float(davies_bouldin_score(X, labels))
         metrics["calinski_harabasz"] = float(calinski_harabasz_score(X, labels))
     sizes = {str(int(label)): int(np.sum(labels == label)) for label in unique_labels}
-    return {
+    result = {
         "algorithm": algorithm,
         "problem_type": "clustering",
         "rows": int(len(X)),
@@ -360,6 +480,9 @@ def train_unsupervised(
         "cluster_sizes": sizes,
         "metrics": metrics,
     }
+    if include_row_results:
+        result["row_assignments"] = labels.astype(int).tolist()
+    return result
 
 
 def train_time_series(
@@ -367,10 +490,20 @@ def train_time_series(
     value_column: str,
     horizon: int = 1,
     lag_count: int = 3,
+    time_column: str | None = None,
 ) -> dict[str, Any]:
     if value_column not in df.columns:
         raise ValueError("Value column not found")
-    values = pd.to_numeric(df[value_column], errors="coerce").dropna()
+    if time_column is not None:
+        if time_column not in df.columns:
+            raise ValueError("Time column not found")
+        ordered = pd.DataFrame({
+            "time": pd.to_datetime(df[time_column], errors="coerce", format="mixed"),
+            "value": pd.to_numeric(df[value_column], errors="coerce"),
+        }).dropna().sort_values("time")
+        values = ordered["value"]
+    else:
+        values = pd.to_numeric(df[value_column], errors="coerce").dropna()
     if len(values) < lag_count + 8:
         raise ValueError("At least lag_count plus 8 observations are required")
     lag_count = min(lag_count, max(1, len(values) // 4))
