@@ -423,7 +423,13 @@ def list_models(
         ids = [dataset.project_id]
     if not ids:
         return []
-    artifacts = db.query(ModelArtifact).join(Experiment).filter(Experiment.project_id.in_(ids)).all()
+    artifacts = (
+        db.query(ModelArtifact)
+        .join(Experiment)
+        .filter(Experiment.project_id.in_(ids))
+        .order_by(ModelArtifact.created_at.desc())
+        .all()
+    )
     if dataset_id:
         artifacts = [
             artifact for artifact in artifacts
@@ -434,6 +440,11 @@ def list_models(
         experiment = db.query(Experiment).filter(Experiment.id == artifact.experiment_id).first()
         project = db.query(Project).filter(Project.id == experiment.project_id).first()
         dataset = db.query(Dataset).filter(Dataset.id == experiment.dataset_id).first()
+        experiment_results = json.loads(experiment.results_json or "{}")
+        trained_result = next(
+            (row for row in experiment_results.get("leaderboard", []) if row.get("name") == artifact.name),
+            {},
+        )
         response.append({
             "id": artifact.id,
             "name": artifact.name,
@@ -444,6 +455,8 @@ def list_models(
             "stage": artifact.stage,
             "created_at": artifact.created_at.isoformat(),
             "experiment_id": artifact.experiment_id,
+            "is_best": artifact.name == experiment.best_model,
+            "duration_seconds": trained_result.get("duration_seconds"),
             "project": {"id": project.id, "name": project.name} if project else None,
             "experiment": {"id": experiment.id, "target": experiment.target, "problem_type": experiment.problem_type},
             "dataset": {"id": dataset.id, "name": dataset.name} if dataset else None,

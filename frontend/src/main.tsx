@@ -238,6 +238,7 @@ function Models() {
   const [datasets, setDatasets] = React.useState<any[]>([]);
   const [projectId, setProjectId] = React.useState("");
   const [datasetId, setDatasetId] = React.useState("");
+  const [experimentId, setExperimentId] = React.useState("");
   const [downloadError, setDownloadError] = React.useState("");
   React.useEffect(() => {
     api("/projects").then((items) => {
@@ -250,11 +251,13 @@ function Models() {
       setModels([]);
       setDatasets([]);
       setDatasetId("");
+      setExperimentId("");
       return;
     }
     api(`/projects/${projectId}`).then((project) => {
       setDatasets(project.datasets || []);
       setDatasetId("");
+      setExperimentId("");
     }).catch(() => setDatasets([]));
   }, [projectId]);
   React.useEffect(() => {
@@ -263,6 +266,23 @@ function Models() {
     if (datasetId) query.set("dataset_id", datasetId);
     api(`/models?${query.toString()}`).then(setModels).catch(() => setModels([]));
   }, [projectId, datasetId]);
+  const experiments = React.useMemo(() => {
+    const unique = new Map<string, any>();
+    for (const model of models) {
+      if (!unique.has(model.experiment_id)) unique.set(model.experiment_id, model);
+    }
+    return Array.from(unique.values());
+  }, [models]);
+  React.useEffect(() => {
+    if (!experiments.some((experiment) => experiment.experiment_id === experimentId)) {
+      setExperimentId(experiments[0]?.experiment_id || "");
+    }
+  }, [experiments, experimentId]);
+  const comparison = models
+    .filter((model) => model.experiment_id === experimentId)
+    .sort((a, b) => Number(b.is_best) - Number(a.is_best));
+  const bestModel = comparison.find((model) => model.is_best);
+  const metricNames = Array.from(new Set(comparison.flatMap((model) => Object.keys(model.metrics || {}))));
   async function download(modelId: string, modelName: string) {
     setDownloadError("");
     try {
@@ -272,24 +292,52 @@ function Models() {
     }
   }
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Registry</span><h1>Models</h1><p>Download and compare trained supervised models. Unlabeled clustering and anomaly results are reported from the training workspace.</p></div></div>
+    <div className="page-heading"><div><span className="eyebrow">Model selection</span><h1>Compare trained models</h1><p>Choose a project, dataset and training run to compare candidates on the same holdout evaluation.</p></div></div>
     <article className="panel upload-panel">
-      <label>Project
-        <select value={projectId} onChange={e => setProjectId(e.target.value)}>
-          <option value="">Select project</option>
-          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </label>
-      <label>Dataset
-        <select value={datasetId} onChange={e => setDatasetId(e.target.value)}>
-          <option value="">All datasets in project</option>
-          {datasets.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </select>
-      </label>
+      <div className="model-filters">
+        <label>Project
+          <select value={projectId} onChange={e => setProjectId(e.target.value)}>
+            <option value="">Select project</option>
+            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label>Dataset
+          <select value={datasetId} onChange={e => setDatasetId(e.target.value)}>
+            <option value="">All datasets in project</option>
+            {datasets.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        </label>
+        <label>Training run
+          <select value={experimentId} onChange={e => setExperimentId(e.target.value)} disabled={!experiments.length}>
+            {!experiments.length && <option value="">No completed training runs</option>}
+            {experiments.map((experiment) => (
+              <option key={experiment.experiment_id} value={experiment.experiment_id}>
+                {experiment.dataset?.name || "Dataset"} · {experiment.experiment?.target || "No target"} · {new Date(experiment.created_at).toLocaleString()}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
     </article>
     {downloadError && <div className="alert">{downloadError}</div>}
-    {models.length ? <article className="panel"><div className="table-wrap"><table><thead><tr><th>Project / Dataset</th><th>Target / Task</th><th>Model</th><th>Metric</th><th>Score</th><th>Trained</th><th></th></tr></thead><tbody>{models.map(m => <tr key={m.id}><td><b>{m.project?.name || "Unknown project"}</b><br/><small>{m.dataset?.name || "Unknown dataset"}</small></td><td><b>{m.experiment?.target || "-"}</b><br/><small>{m.experiment?.problem_type || "supervised"}</small></td><td><b>{m.name}</b><br/><small>{m.algorithm}</small></td><td>{m.primary_metric}</td><td>{m.primary_score.toFixed(4)}</td><td>{new Date(m.created_at).toLocaleDateString()}</td><td><button className="secondary" onClick={() => download(m.id, `${m.project?.name || "project"}-${m.dataset?.name || "dataset"}-${m.name}`)}>Download</button></td></tr>)}</tbody></table></div></article> :
-      <EmptyState title="Run an experiment" text="Completed models will appear here with real validation metrics." action="Open experiments" onAction={() => location.assign("/experiments")} />}
+    {bestModel && <article className="best-model-card">
+      <div className="best-model-copy"><span className="eyebrow">Recommended model · best holdout score</span><h2>{bestModel.name}</h2><p>{bestModel.project?.name} / {bestModel.dataset?.name} · target: {bestModel.experiment?.target} · {bestModel.experiment?.problem_type}</p></div>
+      <div className="best-model-score"><span>{bestModel.primary_metric}</span><strong>{bestModel.primary_score.toFixed(4)}</strong></div>
+      <button className="primary" onClick={() => download(bestModel.id, `${bestModel.project?.name || "project"}-${bestModel.dataset?.name || "dataset"}-${bestModel.name}`)}>Download best model</button>
+    </article>}
+    {comparison.length ? <article className="panel comparison-panel">
+      <div className="panel-head"><div><h2>Candidate comparison</h2><p>{comparison.length} models · {comparison[0].experiment?.problem_type} · same training run and holdout split</p></div></div>
+      <div className="table-wrap"><table><thead><tr><th>Rank</th><th>Model</th><th>Primary score ({comparison[0].primary_metric})</th>{metricNames.map(metric => <th key={metric}>{metric}</th>)}<th>Train time</th></tr></thead><tbody>
+        {comparison.map((model, index) => <tr key={model.id} className={model.is_best ? "best-model-row" : ""}>
+          <td>{model.is_best ? <span className="best-badge">BEST</span> : index + 1}</td>
+          <td><b>{model.name}</b><br/><small>{model.algorithm}</small></td>
+          <td><b>{model.primary_score.toFixed(4)}</b></td>
+          {metricNames.map(metric => <td key={metric}>{typeof model.metrics?.[metric] === "number" ? model.metrics[metric].toFixed(4) : "—"}</td>)}
+          <td>{typeof model.duration_seconds === "number" ? `${model.duration_seconds.toFixed(2)}s` : "—"}</td>
+        </tr>)}
+      </tbody></table></div>
+      {comparison[0].primary_metric === "r2" && <p className="metric-note">R² is the share of target variance explained by the model; it is not classification accuracy. Higher is better, with 1.0 indicating a perfect fit.</p>}
+    </article> : <EmptyState title="No completed runs for this selection" text="Train models for this project and dataset to compare their holdout metrics here." action="Open experiments" onAction={() => location.assign("/experiments")} />}
   </>;
 }
 

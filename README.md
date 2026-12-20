@@ -13,6 +13,7 @@ AutoML Studio is a local automated machine learning platform. It uploads structu
 - Dataset preview, profiling and transparent quality scoring
 - Numeric, categorical and mixed preprocessing pipelines
 - Classification and regression model comparison
+- Per-experiment leaderboard with all candidate metrics and a single best-model download
 - Logistic, KNN, decision tree, naive Bayes, SVM, random forest, extra-trees and gradient-boosting training
 - Holdout test evaluation and reloadable `.joblib` exports
 - Responsive light/dark React interface
@@ -111,7 +112,8 @@ py -3 -m pytest
 - Training runs synchronously in the local FastAPI process.
 - MLflow is not yet integrated as a tracking server.
 - ONNX export is not yet implemented.
-- The implemented supervised library includes Logistic Regression, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Random Forest, Extra Trees and Gradient Boosting for regression.
+- The Models page compares candidate models within one selected training run; its best model is selected using that run's primary holdout metric.
+- The implemented supervised library includes Logistic Regression, KNN, Decision Tree, Gaussian Naive Bayes, SVM, Random Forest, Extra Trees and Gradient Boosting for classification, plus Ridge, Lasso, Elastic Net, KNN, Decision Tree, SVR, Random Forest, Extra Trees and Gradient Boosting for regression.
 - The frontend exposes account, project, upload, supervised training and model registry workflows; advanced visual pipeline editing remains a future contribution area.
 - SQLite is suitable for laptop self-hosting. Use PostgreSQL and persistent storage for production.
 
