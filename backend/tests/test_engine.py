@@ -5,6 +5,7 @@ from app.ml.engine import (
     profile_dataset,
     quality_score,
     recommend_workflow,
+    read_dataset,
     save_model,
     predict,
     train_experiment,
@@ -21,6 +22,16 @@ def test_profile_and_quality_are_real():
     assert profile["rows"] == 4
     assert profile["missing_values"] == 2
     assert 0 <= quality["overall"] <= 100
+
+
+def test_read_dataset_supports_legacy_encoded_text_csv(tmp_path):
+    dataset = tmp_path / "messages.csv"
+    dataset.write_bytes("message,label\nCafé receipt,ham\nOffer ends today,spam\n".encode("cp1252"))
+
+    frame = read_dataset(str(dataset))
+
+    assert frame["message"].tolist() == ["Café receipt", "Offer ends today"]
+    assert frame["label"].tolist() == ["ham", "spam"]
 
 
 def test_problem_detection_requires_target_continuity():
@@ -54,6 +65,23 @@ def test_workflow_detection_covers_labeled_unlabeled_and_time_series_data():
     assert detected["workflow"] == "time_series"
     assert detected["value_column"] == "sales"
     assert detected["time_column"] == "week_start"
+
+    spam = pd.DataFrame({
+        "v1": ["spam" if index % 2 else "ham" for index in range(60)],
+        "v2": [
+            f"{'Claim your special offer' if index % 2 else 'Hi, are we still meeting'} message number {index} today"
+            for index in range(60)
+        ],
+        "Unnamed: 2": [None] * 60,
+    })
+    detected = recommend_workflow(spam, "spam.csv")
+    assert detected["workflow"] == "classification"
+    assert detected["target"] == "v1"
+
+    text_without_labels = pd.DataFrame({
+        "document": [f"An unlabeled document with enough unique text content number {index}" for index in range(20)]
+    })
+    assert recommend_workflow(text_without_labels, "documents.csv")["workflow"] == "unsupported"
 
 
 def test_training_rejects_an_all_missing_target():

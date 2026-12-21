@@ -3,13 +3,13 @@
 
 **From raw data to intelligent predictions.**
 
-AutoML Studio is a local automated machine learning platform. It uploads structured datasets, profiles data quality and problem types, trains scikit-learn pipelines, compares metrics, and saves reloadable Joblib models.
+AutoML Studio is a local automated machine learning platform. It uploads tabular datasets, including text features, profiles data quality and problem types, trains scikit-learn pipelines, compares metrics, and saves reloadable Joblib models.
 
 ## Features
 
 - User registration and login with bearer tokens
 - Project management and dataset ownership
-- CSV, TSV, XLSX, JSON, JSON Lines and Parquet ingestion
+- CSV and TSV ingestion supports UTF-8, Windows encodings and BOM-marked UTF-16/32; also supports XLSX, JSON, JSON Lines and Parquet
 - Dataset preview, profiling and transparent quality scoring
 - Numeric, categorical and mixed preprocessing pipelines
 - Classification and regression model comparison
@@ -27,7 +27,7 @@ AutoML Studio is a local automated machine learning platform. It uploads structu
 
 ## Supported Data Modes
 
-- AutoML detects the workflow when a dataset is selected. Sample datasets use their catalog metadata; uploaded datasets use column names and date/numeric patterns, so review the detected target when one is shown.
+- AutoML detects the workflow when a dataset is selected. Sample datasets use their catalog metadata; uploaded datasets use column names, date/numeric patterns, and likely low-cardinality labels paired with text features, so review the detected target when one is shown.
 - **Labeled classification:** supervised target columns with two or more categories, using numeric, categorical, and automatically vectorized text features.
 - **Labeled regression:** supervised numeric target columns, using numeric, categorical, and automatically vectorized text features.
 - **Unlabeled clustering:** numeric feature datasets without a target, using K-Means, MiniBatch K-Means, DBSCAN, agglomerative clustering or Gaussian Mixture Models.

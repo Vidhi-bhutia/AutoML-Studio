@@ -2,12 +2,18 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import {
-  Activity, BarChart3, BrainCircuit, Database, LayoutDashboard, Moon, Plus,
+  Activity, BarChart3, BrainCircuit, Database, LayoutDashboard, LogOut, Moon, Plus,
   Settings, Sun, Trash2, Upload, WandSparkles
 } from "lucide-react";
 import "./styles.css";
 
 const API = "/api";
+
+function handleUnauthorized(response: Response, token: string | null, path: string) {
+  if (response.status !== 401 || !token || path.startsWith("/auth/")) return;
+  localStorage.removeItem("automl_token");
+  window.dispatchEvent(new CustomEvent("automl:unauthorized"));
+}
 
 async function api(path: string, options: RequestInit = {}) {
   const token = localStorage.getItem("automl_token");
@@ -15,6 +21,7 @@ async function api(path: string, options: RequestInit = {}) {
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const response = await fetch(`${API}${path}`, { ...options, headers });
+  handleUnauthorized(response, token, path);
   const body = await response.json().catch(() => ({ detail: response.statusText }));
   if (!response.ok) {
     let message = "Request failed";
@@ -30,6 +37,7 @@ async function downloadModel(modelId: string, modelName: string) {
   const response = await fetch(`${API}/models/${modelId}/export`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  handleUnauthorized(response, token, `/models/${modelId}/export`);
   if (!response.ok) throw new Error("Unable to download the trained model");
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -47,6 +55,7 @@ async function downloadCsv(path: string, filename: string) {
   const response = await fetch(`${API}${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  handleUnauthorized(response, token, path);
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }));
     throw new Error(typeof body.detail === "string" ? body.detail : "Unable to download the results");
@@ -66,7 +75,7 @@ function IconButton({ children, label, onClick }: { children: React.ReactNode; l
   return <button className="icon-button" title={label} aria-label={label} onClick={onClick}>{children}</button>;
 }
 
-function Layout({ children }: { children: React.ReactNode }) {
+function Layout({ children, onLogout }: { children: React.ReactNode; onLogout: () => void }) {
   const [dark, setDark] = React.useState(false);
   React.useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -91,6 +100,7 @@ function Layout({ children }: { children: React.ReactNode }) {
           <div><span className="workspace-label">Workspace</span><b>Personal workspace</b></div>
           <div className="top-actions">
             <IconButton label={dark ? "Use light mode" : "Use dark mode"} onClick={() => setDark(!dark)}>{dark ? <Sun size={17}/> : <Moon size={17}/>}</IconButton>
+            <button className="secondary logout-button" onClick={onLogout}><LogOut size={15}/>Log out</button>
             <div className="avatar">VB</div>
           </div>
         </header>
@@ -206,7 +216,7 @@ function Datasets() {
     } catch (err: any) { setMessage(err.message); }
   }
   return <>
-    <div className="page-heading"><div><span className="eyebrow">Data</span><h1>Datasets</h1><p>Upload and profile structured data.</p></div></div>
+    <div className="page-heading"><div><span className="eyebrow">Data</span><h1>Datasets</h1><p>Upload tabular data, including datasets with text columns.</p></div></div>
     <article className="panel upload-panel">
       <form onSubmit={upload}>
         <label>Project<select value={projectId} onChange={e => setProjectId(e.target.value)}><option value="">Select project</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
@@ -499,12 +509,34 @@ function SettingsPage() {
 }
 
 function App() {
-  const token = localStorage.getItem("automl_token");
+  const [token, setToken] = React.useState(() => localStorage.getItem("automl_token"));
+  const [checkingAuth, setCheckingAuth] = React.useState(Boolean(token));
+  const [authMessage, setAuthMessage] = React.useState("");
   const [email, setEmail] = React.useState("demo@example.com");
   const [password, setPassword] = React.useState("password123");
   const [mode, setMode] = React.useState<"login"|"register">("login");
   const [error, setError] = React.useState("");
   const navigate = useNavigate();
+  React.useEffect(() => {
+    const handleSessionExpired = () => {
+      setToken(null);
+      setCheckingAuth(false);
+      setAuthMessage("Your session expired or became invalid. Please sign in again.");
+    };
+    window.addEventListener("automl:unauthorized", handleSessionExpired);
+    return () => window.removeEventListener("automl:unauthorized", handleSessionExpired);
+  }, []);
+  React.useEffect(() => {
+    if (!token) {
+      setCheckingAuth(false);
+      return;
+    }
+    let active = true;
+    api("/users/me").catch(() => {}).finally(() => {
+      if (active) setCheckingAuth(false);
+    });
+    return () => { active = false; };
+  }, [token]);
   async function auth(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -512,11 +544,20 @@ function App() {
       const body = mode === "login" ? { email, password } : { email, password, name: "Demo User" };
       const response = await api(path, { method: "POST", body: JSON.stringify(body) });
       localStorage.setItem("automl_token", response.access_token);
+      setAuthMessage("");
+      setToken(response.access_token);
       navigate(0);
     } catch (err: any) { setError(err.message); }
   }
-  if (!token) return <div className="auth-page"><div className="auth-card"><div className="brand"><div className="brand-mark"><BrainCircuit size={20}/></div><span>AutoML <b>Studio</b></span></div><h1>{mode === "login" ? "Welcome back" : "Create your workspace"}</h1><p>Build, train and deploy models without writing code.</p><form onSubmit={auth}><label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required/></label>{error && <div className="alert">{error}</div>}<button className="primary" type="submit">{mode === "login" ? "Sign in" : "Create account"}</button></form><button className="text-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in instead"}</button></div></div>;
-  return <Layout><Routes><Route path="/" element={<Overview/>}/><Route path="/projects" element={<Projects/>}/><Route path="/datasets" element={<Datasets/>}/><Route path="/experiments" element={<Experiments/>}/><Route path="/models" element={<Models/>}/><Route path="/settings" element={<SettingsPage/>}/></Routes></Layout>;
+  function logout() {
+    localStorage.removeItem("automl_token");
+    setToken(null);
+    setAuthMessage("");
+    setError("");
+  }
+  if (checkingAuth) return <div className="auth-page"><p>Checking your session...</p></div>;
+  if (!token) return <div className="auth-page"><div className="auth-card"><div className="brand"><div className="brand-mark"><BrainCircuit size={20}/></div><span>AutoML <b>Studio</b></span></div><h1>{mode === "login" ? "Welcome back" : "Create your workspace"}</h1><p>Build, train and deploy models without writing code.</p>{authMessage && <div className="alert">{authMessage}</div>}<form onSubmit={auth}><label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} required/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required/></label>{error && <div className="alert">{error}</div>}<button className="primary" type="submit">{mode === "login" ? "Sign in" : "Create account"}</button></form><button className="text-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in instead"}</button></div></div>;
+  return <Layout onLogout={logout}><Routes><Route path="/" element={<Overview/>}/><Route path="/projects" element={<Projects/>}/><Route path="/datasets" element={<Datasets/>}/><Route path="/experiments" element={<Experiments/>}/><Route path="/models" element={<Models/>}/><Route path="/settings" element={<SettingsPage/>}/></Routes></Layout>;
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><BrowserRouter><App/></BrowserRouter></React.StrictMode>);

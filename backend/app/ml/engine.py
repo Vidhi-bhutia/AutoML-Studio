@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import re
 import time
@@ -51,9 +52,9 @@ from sklearn.svm import OneClassSVM
 def read_dataset(path: str) -> pd.DataFrame:
     suffix = Path(path).suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(path)
+        return _read_delimited_dataset(path, ",")
     if suffix in {".tsv", ".tab"}:
-        return pd.read_csv(path, sep="\t")
+        return _read_delimited_dataset(path, "\t")
     if suffix == ".xlsx":
         return pd.read_excel(path)
     if suffix == ".json":
@@ -63,6 +64,28 @@ def read_dataset(path: str) -> pd.DataFrame:
     if suffix == ".parquet":
         return pd.read_parquet(path)
     raise ValueError(f"Unsupported dataset format: {suffix}")
+
+
+def _read_delimited_dataset(path: str, separator: str) -> pd.DataFrame:
+    with open(path, "rb") as source:
+        prefix = source.read(4)
+
+    if prefix.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encodings = ["utf-32"]
+    elif prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ["utf-16"]
+    elif prefix.startswith(codecs.BOM_UTF8):
+        encodings = ["utf-8-sig"]
+    else:
+        encodings = ["utf-8", "cp1252", "latin-1"]
+
+    for encoding in encodings:
+        try:
+            return pd.read_csv(path, sep=separator, encoding=encoding)
+        except UnicodeDecodeError:
+            if encoding == encodings[-1]:
+                raise
+    raise ValueError("Unable to decode delimited dataset")
 
 
 def profile_dataset(df: pd.DataFrame) -> dict[str, Any]:
@@ -226,7 +249,11 @@ def recommend_workflow(
             "target_candidates": [],
         }
 
-    priorities = ("target", "label", "class", "outcome", "diagnosis", "churn", "sale_price", "price", "species", "y")
+    priorities = (
+        "target", "label", "class", "category", "sentiment", "is_spam",
+        "spam", "outcome", "diagnosis", "churn", "sale_price", "price",
+        "species", "y",
+    )
     normalized = {str(column).strip().lower().replace(" ", "_"): str(column) for column in df.columns}
     candidates = [
         normalized[name]
@@ -246,6 +273,34 @@ def recommend_workflow(
             "explanation": f"Detected likely target column '{target}'. {explanation}",
             "target_candidates": candidates,
         }
+
+    usable_df = df.loc[:, df.notna().any()]
+    _, numeric_strings, categorical_columns, text_columns = _feature_roles(usable_df)
+    if text_columns:
+        possible_targets = []
+        for column in categorical_columns + numeric_strings:
+            values = usable_df[column].dropna()
+            unique_count = values.nunique()
+            if 2 <= unique_count <= 50 and unique_count / len(values) <= 0.2:
+                possible_targets.append(str(column))
+
+        preferred_names = {"v1", "label", "class", "category", "sentiment", "is_spam", "spam", "target"}
+        preferred_targets = [
+            column for column in possible_targets
+            if _column_name_tokens(column).intersection(preferred_names)
+        ]
+        if len(preferred_targets) == 1 or (not preferred_targets and len(possible_targets) == 1):
+            target = (preferred_targets or possible_targets)[0]
+            problem_type, explanation = detect_problem_type(usable_df, target)
+            return {
+                "workflow": "classification",
+                "target": target,
+                "value_column": None,
+                "time_column": None,
+                "confidence": "medium",
+                "explanation": f"Detected text features and likely label column '{target}'. {explanation}",
+                "target_candidates": [target],
+            }
 
     if not numeric_columns:
         return {
